@@ -230,6 +230,19 @@ measurement and what blocks the rest.
 | Numerics | index reduction (Pantelides), alias elimination, BLT sorting, adaptive stiff integration (Radau, LSODA), state events, sparse Jacobian | a symplectic integrator |
 | Standards | FMI 3.0 `modelDescription.xml` | FMU import and export, SSP archives |
 
+## Limits
+
+Status: pre-alpha. 89 of 430 Modelica Standard Library examples simulate end to end (21 %, measured
+2026-11-15). The API can still change. Use OpenModelica or Dymola for production work.
+
+Language gaps (see the "Not yet" column in the table above for the full list):
+
+- `if`-equation on a continuous condition is not handled.
+- `spatialDistribution` and `delay` are not handled.
+- Operator overloading and external C functions are not handled.
+- FMI: `modelDescription.xml` only. FMU import and export are not implemented.
+- SSP: the protocol state machine only. Archives are not implemented.
+
 ## Links
 
 - **Repository:** <https://gitlab.com/cardona-oss/modelica>

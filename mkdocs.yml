@@ -1,5 +1,5 @@
 site_name: modelica
-site_description: "Parse, flatten and simulate Modelica models in Python, with no external compiler."
+site_description: "Parse, flatten and simulate Modelica models in Python, with no external compiler"
 site_url: https://cardona-oss.gitlab.io/modelica/
 repo_url: https://gitlab.com/cardona-oss/modelica
 repo_name: cardona-oss/modelica
@@ -88,7 +88,7 @@ plugins:
       include_requirejs: true
       ignore_h1_titles: true
   - llmstxt:
-      markdown_description: "modelica parses .mo source, flattens it to a DAE and simulates it on a precompiled engine, and every stage up to simulation is a Python value you can read and change."
+      markdown_description: "Parse, flatten and simulate Modelica models in Python, with no external compiler. Every stage up to simulation is a Python value you can read and change. A precompiled engine runs on Linux, Windows and macOS arm64; other platforms use SciPy."
       full_output: llms-full.txt
       sections:
         Usage documentation:
