@@ -153,6 +153,12 @@ class _Work:
     _incidence: dict[int, tuple[ir.Equal, list[str]]] = field(
         default_factory=dict[int, tuple[ir.Equal, list[str]]]
     )
+    # Every name an equation reads, by equation object. Unlike `_incidence` it does not depend on
+    # which variables are declared, so it is never cleared; alias elimination asks it once per
+    # equation per elimination to rewrite only the equations that read the eliminated name.
+    _reads: dict[int, tuple[ir.Equal, frozenset[str]]] = field(
+        default_factory=dict[int, tuple[ir.Equal, frozenset[str]]]
+    )
 
     def declare(self, variable: FlatVariable) -> None:
         self._incidence.clear()
@@ -202,6 +208,14 @@ class _Work:
             cached = (equation, [name for name in reads if self.is_unknown(name)])
             self._incidence[id(equation)] = cached
         return list(cached[1])
+
+    def reads(self, equation: ir.Equal) -> frozenset[str]:
+        """Every name ``equation`` reads, unknown or not."""
+        cached = self._reads.get(id(equation))
+        if cached is None or cached[0] is not equation:
+            cached = (equation, frozenset((*names(equation.lhs), *names(equation.rhs))))
+            self._reads[id(equation)] = cached
+        return cached[1]
 
     def chain(self, name: str) -> Iterator[str]:
         """``name``, then what it is the derivative of, and so on down to the state.
@@ -466,16 +480,34 @@ def _pair(work: _Work, affine: _Affine) -> _Elimination | None:
     return _Elimination(victim, replacement, extra, derivative_of)
 
 
-def _eliminate(work: _Work, index: int, elimination: _Elimination) -> None:
-    """Drop one equation and the variables it let us stop carrying."""
+def _eliminate(
+    work: _Work, index: int, elimination: _Elimination, *, everything: bool = True
+) -> None:
+    """Drop one equation and the variables it let us stop carrying.
+
+    ``everything=False`` rewrites only the equations and aliases that read a name being replaced.
+    That is the same result once every equation has been through `simplify` once, which the first
+    elimination does, because `simplify` of a simplified expression is itself; it turns a rewrite
+    of every equation per elimination into a rewrite of the few that mention the victim.
+    """
     mapping = elimination.mapping()
+    victims = frozenset(mapping)
+
+    def touched(equation: ir.Equal) -> bool:
+        return everything or not victims.isdisjoint(work.reads(equation))
+
     work.equations = [
-        _apply_to(equation, mapping)
+        _apply_to(equation, mapping) if touched(equation) else equation
         for position, equation in enumerate(work.equations)
         if position != index
     ]
     work.aliases = {
-        name: simplify(substitute(value, mapping)) for name, value in work.aliases.items()
+        name: (
+            simplify(substitute(value, mapping))
+            if everything or not victims.isdisjoint(names(value))
+            else value
+        )
+        for name, value in work.aliases.items()
     }
     work.aliases.update(mapping)
     for name in mapping:
@@ -494,6 +526,7 @@ def _eliminate(work: _Work, index: int, elimination: _Elimination) -> None:
 
 def _eliminate_aliases(work: _Work) -> None:
     """Substitute away every ``a = ±b + k`` the model contains, to a fixed point."""
+    first = True
     while True:
         for index, equation in enumerate(work.equations):
             affine = _affine(work, equation)
@@ -502,7 +535,8 @@ def _eliminate_aliases(work: _Work) -> None:
             found = _solo(work, affine) if len(affine.unknowns) == 1 else _pair(work, affine)
             if found is None:
                 continue
-            _eliminate(work, index, found)
+            _eliminate(work, index, found, everything=first)
+            first = False
             break
         else:
             return

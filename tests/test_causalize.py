@@ -17,8 +17,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from modelica.ir import causalize as causalize_module
 from modelica.ir.causalize import (
     CausalizationError,
+    _apply_to,  # pyright: ignore[reportPrivateUsage]
     _Work,  # pyright: ignore[reportPrivateUsage]
     causalize,
 )
@@ -219,3 +221,30 @@ def test_walking_the_differentiation_chain_stops_even_if_it_loops() -> None:
     work.integral = {"x2": "x0", "x0": "x2"}
     assert list(work.chain("x2")) == ["x2", "x0"]
     assert work.level("x2") == 1
+
+
+def test_alias_elimination_rewrites_only_the_equations_that_read_the_victim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each elimination rewrites the few equations that read its victim, not every equation.
+
+    A 78-state acoustic model spent 120 of its 139 s in causalize rewriting about 212 equations
+    after each of 144 eliminations, nearly all of them equations that do not mention the
+    eliminated name. ``n`` independent decays with one alias each eliminate ``n`` times over
+    ``2n`` equations: rewriting everything every time is about ``2n * n`` rewrites, and only
+    the touched ones is about ``3n``.
+    """
+    n = 40
+    decls = "\n".join(f"Real x{i}(start = 1); Real y{i};" for i in range(n))
+    eqs = "\n".join(f"der(x{i}) = -x{i}; y{i} = x{i};" for i in range(n))
+    source = f"model M\n{decls}\nequation\n{eqs}\nend M;"
+    calls = 0
+
+    def counting(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return _apply_to(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(causalize_module, "_apply_to", counting)
+    _system(source)
+    assert calls < 6 * n, f"{calls} rewrites for {2 * n} equations"
