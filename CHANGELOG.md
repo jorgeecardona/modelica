@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- Python 3.14 and 3.15 are tested and supported. NumPy 2.5.2 and SciPy 1.18.1 are the first
+  releases with wheels for Python 3.15.
 - A schematic draws text in an icon other than `%name` (the "+" of a source) inside the symbol, not
   as a second name caption.
 - The example electrical library draws IEC 60617 symbols: a rectangle for a resistor, a circle with

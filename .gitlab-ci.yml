@@ -187,6 +187,28 @@ engine-wheel-macos:
       - dist-engine
     expire_in: 1 day
 
+# The suite on every supported Python. `ci` above runs lint, typecheck, docs and the release on
+# the pinned 3.12, with no rustc, so its engine tests skip. This job installs a Rust toolchain:
+# the tests build the engine from engine/src with rustc and run on it, on every version.
+# No allow_failure and no retry: a red version stays red.
+test-python:
+  # Not bookworm-slim: that tag is uv 0.9.30, which only knows Python 3.15.0a5.
+  image: ghcr.io/astral-sh/uv:debian-slim
+  needs: []
+  interruptible: true
+  timeout: 40m
+  parallel:
+    matrix:
+      - UV_PYTHON: ["3.12", "3.13", "3.14", "3.15"]
+  variables:
+    UV_PYTHON_PREFERENCE: only-managed
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gcc libc6-dev
+    - curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+  script:
+    - export PATH="$HOME/.cargo/bin:$PATH"
+    - uv run --frozen pytest -q
+
 # Publish the docs to GitLab Pages. A job named `pages` whose artifact is public/ is what
 # GitLab serves.
 #
