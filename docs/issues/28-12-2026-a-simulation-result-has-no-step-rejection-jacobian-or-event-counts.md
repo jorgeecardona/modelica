@@ -1,9 +1,10 @@
 ---
 title: A simulation result has no step, rejection, Jacobian or event counts
-status: open
+status: done
 area: sim
 owner: null
 filed: 2026-12-28
+fixed_in: 68c2ca2
 needs:
   - MO-8
 kind: story

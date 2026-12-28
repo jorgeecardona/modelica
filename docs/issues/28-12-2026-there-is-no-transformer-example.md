@@ -1,9 +1,10 @@
 ---
 title: There is no transformer example
-status: open
+status: done
 area: sim
 owner: null
 filed: 2026-12-28
+fixed_in: 02d288285f1c320d182798b000102e7728cce7d3
 needs:
   - MO-3
 kind: story
