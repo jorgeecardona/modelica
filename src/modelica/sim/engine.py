@@ -356,6 +356,7 @@ def _runs(  # noqa: PLR0913 - the knobs of `simulate`
                 absolute=absolute,
                 every=every,
                 t0=start,
+                spill=loaded.engine.md_vm_spill,
             )
             for parameters in vectors
         ]
@@ -429,6 +430,7 @@ def _parallel(  # noqa: PLR0913 - the knobs of `simulate`
                     absolute=absolute,
                     every=every,
                     t0=t0,
+                    spill=loaded.engine.md_vm_spill,
                 )
             )
             continue

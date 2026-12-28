@@ -1148,8 +1148,25 @@ fn md_locate(
     hi
 }
 
+// The rows of this thread's last run that did not fit the caller's buffers: times, states and
+// observed variables. The caller copies them out, so a short buffer costs no second run.
+thread_local! {
+    static MD_SPILL: std::cell::RefCell<(Vec<f64>, Vec<f64>, Vec<f64>)> =
+        std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new()));
+}
+
+// The time of the last row, in the buffer or past it.
+#[allow(dead_code)]
+fn md_last(rows: usize, t_out: &[f64]) -> f64 {
+    if rows <= t_out.len() {
+        t_out[rows - 1]
+    } else {
+        MD_SPILL.with(|s| *s.borrow().0.last().unwrap())
+    }
+}
+
 // One output row: the time, the states, and the observed variables at that state. Rows past
-// the buffer are counted and not written, so the caller can size the buffer and run again.
+// the buffer go to `MD_SPILL`.
 #[allow(dead_code, clippy::too_many_arguments)]
 fn md_row(
     rows: &mut usize,
@@ -1164,10 +1181,20 @@ fn md_row(
     let n = y.len();
     let k = *rows;
     *rows += 1;
+    let nobs = if t_out.is_empty() { 0 } else { obs.len() / t_out.len() };
     if k >= t_out.len() {
+        MD_SPILL.with(|s| {
+            let mut s = s.borrow_mut();
+            s.0.push(t);
+            s.1.extend_from_slice(y);
+            let at = s.2.len();
+            s.2.resize(at + nobs, 0.0);
+            if nobs > 0 {
+                observe(t, y, p, w, &mut s.2[at..]);
+            }
+        });
         return;
     }
-    let nobs = obs.len() / t_out.len();
     t_out[k] = t;
     out[k * n..(k + 1) * n].copy_from_slice(y);
     if nobs > 0 {
@@ -1220,6 +1247,7 @@ fn md_integrate(
     // rows are exactly the grid points.
     let steps_out = every && grid.is_empty();
     let mut rows = 0usize;
+    MD_SPILL.with(|s| *s.borrow_mut() = Default::default());
     let mut row_y = vec![0.0f64; n];
     // Observed variables at every grid point, grid.len() by nobs, alongside the states in
     // `out`. Empty `obs` asks for none. A model that switches state sets mid-run makes `out`
@@ -1294,7 +1322,7 @@ fn md_integrate(
         md_row(&mut rows, t_out, out, obs, grid[cursor], &y, p, w);
         cursor += 1;
     }
-    if every && (rows == 0 || t_out[(rows - 1).min(t_out.len() - 1)] != t0) {
+    if every && (rows == 0 || md_last(rows, t_out) != t0) {
         md_row(&mut rows, t_out, out, obs, t0, &y, p, w);
     }
 
@@ -1488,7 +1516,7 @@ fn md_integrate(
                     + fired_x * (quad[q * 3] + fired_x * (quad[q * 3 + 1] + fired_x * quad[q * 3 + 2]));
             }
             // The left side of the event, unless a grid point already sits on it.
-            if every && (rows == 0 || t_out[(rows - 1).min(t_out.len() - 1)] != te) {
+            if every && (rows == 0 || md_last(rows, t_out) != te) {
                 md_row(&mut rows, t_out, out, obs, te, &ev_y, p, w);
             }
 
@@ -1662,7 +1690,7 @@ fn md_integrate(
         // The run ends at `t`: the stop instant, or the instant a terminate() fired. No grid
         // point past it is written.
         if status == 0 || status == TERMINATED {
-            if rows == 0 || t_out[(rows - 1).min(t_out.len() - 1)] != t {
+            if rows == 0 || md_last(rows, t_out) != t {
                 md_row(&mut rows, t_out, out, obs, t, &y, p, w);
             }
         }

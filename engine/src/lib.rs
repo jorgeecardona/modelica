@@ -952,6 +952,27 @@ pub unsafe extern "C" fn md_vm_run(
 }
 
 
+/// Copy the rows of this thread's last `md_vm_run` that did not fit its buffers, and drop them.
+/// `rows` is how many there are: the run's row count minus its capacity.
+///
+/// # Safety
+///
+/// `t_out` holds `rows` values, `out` `rows * n` and `obs` `rows * nobs`, as that run had them.
+#[no_mangle]
+pub unsafe extern "C" fn md_vm_spill(t_out: *mut f64, out: *mut f64, obs: *mut f64, rows: usize) {
+    MD_SPILL.with(|s| {
+        let s = std::mem::take(&mut *s.borrow_mut());
+        if rows == 0 || s.0.len() != rows {
+            return;
+        }
+        for (from, to) in [(&s.0, t_out), (&s.1, out), (&s.2, obs)] {
+            if !from.is_empty() {
+                slice::from_raw_parts_mut(to, from.len()).copy_from_slice(from);
+            }
+        }
+    });
+}
+
 /// Run `points` integrations of `program` at once, one thread per core (`threads = 0`) or
 /// `threads` threads. Point `k` reads and writes the `k`-th block of every stacked array; the
 /// shared arrays (`dirs`, `lat`, `term`, `grid`) are the same for every point. `status[k]` is
