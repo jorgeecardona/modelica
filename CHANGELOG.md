@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- An engine run with more than 4,096 events keeps all of them. Before, `result.events` and
+  `result.event_counts` were cut short when the output grid was coarse.
 - A result says why a run is slow: `result.stats` (steps, rejected steps, Jacobians) and
   `result.event_counts` (events for each relation, the most frequent first).
 - New example `Transformer`: two windings, a core with eddy current loss, and copper and core

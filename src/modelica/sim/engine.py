@@ -413,7 +413,7 @@ def _parallel(  # noqa: PLR0913 - the knobs of `simulate`
     )  # fmt: skip
     runs: list[Run] = []
     for k, begin in enumerate(starts):
-        if counters[k, 8] > cap:
+        if counters[k, 8] > cap or counters[k, 6] > ev_cap:
             runs.append(
                 drive(
                     system,

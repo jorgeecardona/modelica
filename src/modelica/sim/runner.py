@@ -240,13 +240,11 @@ def drive(  # noqa: PLR0913 - the knobs of `simulate`, plus the entry point
     y0 = np.ascontiguousarray(np.asarray(y0, dtype=np.float64))
     w0 = np.asarray(w0, dtype=np.float64)
     dirs, lat, term = triggers(events)
-    # The rows: exactly the grid without `every`. With it, a guess; the runtime counts the rows
-    # it could not write, and one more run with that many fills them all. The two event buffers
-    # are far more than a well-behaved run needs; the chattering guard stops a runaway first.
+    # The rows: exactly the grid without `every`. With it, a guess; the event capacity is a
+    # guess too. The runtime counts the rows and events it could not write, and one more run
+    # with that many fills them all.
     grid, cap, ev_cap = rows_for(stop, times, points, t0, every=every)
     n, nobs = len(y0), len(observed)
-    ev_out = np.zeros(ev_cap, dtype=np.float64)
-    ev_idx = np.zeros(ev_cap, dtype=np.float64)
     counters = np.zeros(9, dtype=np.float64)
     entry.restype = ctypes.c_int32
     entry.argtypes = [*(ctypes.c_void_p for _ in leading), *_RUN_ARGUMENTS]
@@ -255,6 +253,8 @@ def drive(  # noqa: PLR0913 - the knobs of `simulate`, plus the entry point
         t_out = np.zeros(cap, dtype=np.float64)
         out = np.zeros(cap * n, dtype=np.float64)
         obs = np.zeros(cap * nobs, dtype=np.float64)
+        ev_out = np.zeros(ev_cap, dtype=np.float64)
+        ev_idx = np.zeros(ev_cap, dtype=np.float64)
         # Every array goes across as its address: the entry point casts each to a slice of the
         # length passed beside it, and the arrays stay alive in this frame for the whole call.
         status = entry(
@@ -271,10 +271,10 @@ def drive(  # noqa: PLR0913 - the knobs of `simulate`, plus the entry point
             ev_out.ctypes.data, ev_idx.ctypes.data, ev_cap,
             counters.ctypes.data,
         )  # fmt: skip
-        rows = int(counters[8])
-        if rows <= cap:
+        rows, found = int(counters[8]), int(counters[6])
+        if rows <= cap and found <= ev_cap:
             break
-        cap = rows
+        cap, ev_cap = max(cap, rows), max(ev_cap, found)
     return assemble(
         system,
         status=status,
