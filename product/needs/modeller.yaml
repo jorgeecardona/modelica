@@ -17,6 +17,8 @@ needs:
       simulated time in well under a minute, and the docs say which backend to use.
     sources:
       - {kind: secondary, date: 2026-11-07, locator: "https://gitlab.com/cardona-oss/modelica/-/work_items/4"}
+    proofs:
+      - "test:tests/test_vocal_tract.py::test_one_simulated_second_of_the_vocal_tract_takes_under_a_minute"
 
   - id: MO-3
     text: >

@@ -32,6 +32,10 @@ platforms, `pip install modelica` installs the pure wheel, and `simulate()` uses
 
 - Keep `backend="auto"` (the default) and install a platform wheel. This is the choice for a
   large or stiff model. Check that `result.backend == "engine"`.
+- For a stiff model of about 80 states with thousands of events, use the engine. The
+  [vocal tract model](https://gitlab.com/cardona-oss/modelica/-/blob/main/tests/data/VocalTract.mo)
+  (80 states, 1562 events) takes 3 s of CPU for 1 simulated second at tolerance 1e-6
+  (one core, 2026-12-28).
 - Pass `backend="engine"` in tests and batch jobs. A call that the engine cannot run raises
   an error, where `"auto"` would run it on SciPy.
 - Pass `backend="python"` to compare the two backends, or to debug the emitted Python.

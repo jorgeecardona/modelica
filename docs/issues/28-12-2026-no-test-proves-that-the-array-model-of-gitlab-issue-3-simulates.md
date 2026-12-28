@@ -1,9 +1,10 @@
 ---
 title: No test proves that the array model of GitLab issue 3 simulates
-status: in-progress
+status: done
 area: sim
 owner: brave-robocop-4a2f6
 filed: 2026-12-28
+fixed_in: 0d76e8d3c72e2833ff57fa94076d5066a015b7d6
 needs:
   - MO-1
 kind: story

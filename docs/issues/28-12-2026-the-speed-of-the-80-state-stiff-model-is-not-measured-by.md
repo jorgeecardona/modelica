@@ -1,8 +1,8 @@
 ---
 title: The speed of the 80-state stiff model is not measured by a test, and the docs do not name a backend for it
-status: open
+status: in-progress
 area: sim
-owner: null
+owner: brave-robocop-4a2f6
 filed: 2026-12-28
 needs:
   - MO-2
