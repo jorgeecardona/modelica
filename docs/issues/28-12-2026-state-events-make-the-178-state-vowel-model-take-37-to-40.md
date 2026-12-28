@@ -38,7 +38,12 @@ Full 1 s run, 2026-12-28, one core. The 24 s above was extrapolated from 0.1 s a
 - Accuracy at 1e-6 against 1e-8 over 1 s: `pRad` 5.9e-4 (limit 1e-3), worst `u` 4.8e-5 and
   worst `p` 1.8e-4 (limit 1e-4). The `p` limit is not met.
 
+After the repeated run was removed (41f4bfa, 2026-12-28, one core of an Intel Core Ultra 9 386H,
+`scripts/bench_events.py`): 12.7 s of CPU at 8,001 points and 11.9 s at 44,101 points. The solver's
+steps did not change, so the accuracy above stands.
+
 ## Done
-On `tests/data/VocalTract180.mo`, 1 simulated second at tolerance 1e-6 takes under 15 s on one core.
-Against a run at 1e-8, the maximum difference over the peak of the 1e-8 signal is at most 1e-3 for
-`pRad` and 1e-4 for `p` and `u`. That measurement is the proof of MO-6.
+`scripts/bench_events.py` shows 1 simulated second of `tests/data/VocalTract180.mo` under 15 s on one
+core, on any output grid. CI asserts no wall time. On 0.1 s it asserts the step and Jacobian counts
+and the error at 1e-6 against 1e-8: `pRad` 1e-3, `p` 3e-4, `u` 1e-4, each relative to the peak of
+the 1e-8 signal. The pm set these on 2026-12-28.

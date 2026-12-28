@@ -43,6 +43,11 @@ platforms, `pip install modelica` installs the pure wheel, and `simulate()` uses
   on SciPy, and `result.backend` is `"python"`. With `backend="engine"` they raise a
   `SimulationError`.
 
+A model of 180 states with 17,600 state events per simulated second
+([source](https://gitlab.com/cardona-oss/modelica/-/blob/main/tests/data/VocalTract180.mo)) takes
+12 to 13 s of CPU for 1 simulated second (one core of an Intel Core Ultra 9 386H, 2026-12-28,
+41f4bfa).
+
 ## Why a run is slow
 
 `Result.stats` holds the integrator's counters, and `Result.event_counts` says which relation
