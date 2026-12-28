@@ -1,9 +1,10 @@
 ---
 title: State events make the 178-state vowel model take 37 to 40 s per simulated second
-status: in-progress
+status: done
 area: sim
 owner: brave-robocop-4a2f6
 filed: 2026-12-28
+fixed_in: 41f4bfa
 needs:
   - MO-6
 kind: story

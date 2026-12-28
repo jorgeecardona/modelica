@@ -106,12 +106,11 @@ cabildo issues show <slug>
 | [What the engine can take from OpenFOAM for finite-volume PDEs](09-11-2026-what-the-engine-can-take-from-openfoam-for-finite-volume-pdes.md) | sim | idea | L | test | open · @jorgeecardona | — |
 | [Stages 2 and 3 of the benchmark: HIRES, E5, Ring Modulator, and ScalableTestSuite](10-08-2026-stages-2-and-3-of-the-benchmark-hires-e5-ring-modulator-and.md) | sim | story | L | probe | open | — |
 | [A TypeScript backend is a third dialect plus a port of radau.py, and it would put models in the browser](11-08-2026-a-typescript-backend-is-a-third-dialect-plus-a-port-of-radau.md) | sim | idea | L | probe | open | — |
-| [State events make the 178-state vowel model take 37 to 40 s per simulated second](28-12-2026-state-events-make-the-178-state-vowel-model-take-37-to-40.md) | sim | story | M | test | in-progress · @brave-robocop-4a2f6 | — |
 | [A fixed-step co-simulation schedule never branches, so it could be recorded once](03-08-2026-replay-a-fixed-step-cosimulation-schedule.md) | ssp | idea | M | probe | open | ssp-read-the-archive-and-run-the-master |
 | [SSP 2.0 — the master's protocol is specified and checked, and nothing reads an .ssp](03-08-2026-ssp-read-the-archive-and-run-the-master.md) | ssp | story | L | test | open | fmi-import |
 | [Composed FMUs with rollback is the workload that would justify partial-order reduction](03-08-2026-partial-order-reduction-for-composed-fmus.md) | verify | idea | L | probe | open | ssp-read-the-archive-and-run-the-master |
 | [No result is compared with the Standard Library reference results](28-12-2026-no-result-is-compared-with-the-standard-library-reference-results.md) | verify | spike | M | probe | open | — |
 | [The benchmark does not run the engine, so the error against tolerance is measured for HIRES only](28-12-2026-the-benchmark-does-not-run-the-engine-so-the-error-against-tolerance.md) | verify | story | S | test | open | — |
 
-_32 open — 25 open, 4 in-progress, 3 blocked; 62 done. Generated; edit the files, then `prodc issue reindex`._
+_31 open — 25 open, 3 in-progress, 3 blocked; 63 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->
