@@ -7,7 +7,7 @@ becomes an acceptance test that no layer of the toolchain can quietly break.
 ```
 examples/
   library/*.mo     small component packages: Electrical, Translational, Thermal,
-                   Rotational, Machines, Blocks
+                   Rotational, Machines, Blocks, Magnetic
   library/*.py     the same packages through the Python front end
   models/*.mo      one self-contained example model each
   models/*.py      the same model through the Python front end
@@ -190,6 +190,7 @@ above it needed, plus exactly one new capability.
 | `VanDerPol` | a relaxation limit cycle: step size control over three orders of magnitude | scipy |
 | `PIControl` | `input` and `output` connectors: a signal has a direction, and a loop | scipy |
 | `DCMotor` | two domains at once, and a component that holds components | scipy |
+| `Transformer` | a magnetic circuit between two electrical ones, with losses that heat the iron | scipy and energy |
 
 `Robertson` and `VanDerPol` are not physical-modelling examples. They are the classic
 Hairer-Wanner stiff test problems, and they are here to hold the solver honest.

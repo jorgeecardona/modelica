@@ -30,6 +30,8 @@ from modelica.build import (
     place,
     replaceable,
     shape,
+    sin,
+    time,
     to_modelica,
 )
 
@@ -158,6 +160,22 @@ class ConstantVoltage(OnePort):
 
     def equations(self):
         yield self.v == self.V
+
+
+class SineVoltage(OnePort):
+    """A sinusoidal source: v = V*sin(2*pi*f*time)"""
+
+    V = parameter(Voltage, 1, doc="Amplitude")
+    f = parameter(Real, 50, unit="Hz", doc="Frequency")
+
+    ICON = icon(
+        shape("Line", points=[(-90, 0), (90, 0)]),
+        shape("Ellipse", extent=[(-30, 30), (30, -30)]),
+        shape("Text", extent=NAME, textString="%name"),
+    )
+
+    def equations(self):
+        yield self.v == self.V * sin(6.283185307179586 * self.f * time)
 
 
 class SignalVoltage(OnePort):

@@ -1,0 +1,33 @@
+model Transformer "A loaded 10:1 transformer whose copper and core losses warm it"
+  Electrical.SineVoltage source(V = 325, f = 50) annotation(Placement(transformation(extent = {{-300, -10}, {-280, 10}}, rotation = 270)));
+  Electrical.HeatingResistor primary_copper(R_ref = 5, alpha = 0.0039, T_ref = 293.15) annotation(Placement(transformation(extent = {{-210, 60}, {-190, 80}})));
+  Magnetic.Winding primary(N = 500) annotation(Placement(transformation(extent = {{-110, -10}, {-90, 10}})));
+  Magnetic.Winding secondary(N = 50) annotation(Placement(transformation(extent = {{90, -10}, {110, 10}}, rotation = 180)));
+  Magnetic.LossyCore core(R = 50000, Ke = 25, Phi(start = -0.00207, fixed = true)) annotation(Placement(transformation(extent = {{20, -100}, {40, -80}}, rotation = 180)));
+  Electrical.HeatingResistor secondary_copper(R_ref = 0.05, alpha = 0.0039, T_ref = 293.15) annotation(Placement(transformation(extent = {{190, 60}, {210, 80}})));
+  Electrical.Resistor load(R = 5) annotation(Placement(transformation(extent = {{280, -10}, {300, 10}}, rotation = 270)));
+  Electrical.Ground ground annotation(Placement(transformation(extent = {{-230, -110}, {-210, -90}})));
+  Electrical.Ground secondary_ground annotation(Placement(transformation(extent = {{210, -110}, {230, -90}})));
+  Magnetic.Ground magnetic_ground annotation(Placement(transformation(extent = {{-10, -190}, {10, -170}})));
+  Thermal.HeatCapacitor iron(C = 500, T(start = 293.15, fixed = true)) annotation(Placement(transformation(extent = {{-10, 150}, {10, 170}})));
+  Thermal.ThermalConductor to_ambient(G = 1) annotation(Placement(transformation(extent = {{110, 150}, {130, 170}})));
+  Thermal.FixedTemperature ambient(T = 293.15) annotation(Placement(transformation(extent = {{230, 150}, {250, 170}})));
+equation
+  connect(source.p, primary_copper.p);
+  connect(primary_copper.n, primary.p);
+  connect(primary.n, source.n);
+  connect(source.n, ground.p);
+  connect(secondary.p, secondary_copper.p);
+  connect(secondary_copper.n, load.p);
+  connect(load.n, secondary.n);
+  connect(secondary.n, secondary_ground.p);
+  connect(primary.port_n, secondary.port_p);
+  connect(secondary.port_n, core.port_p);
+  connect(core.port_n, primary.port_p);
+  connect(primary.port_p, magnetic_ground.port);
+  connect(primary_copper.heat_port, iron.port);
+  connect(secondary_copper.heat_port, iron.port);
+  connect(core.heat_port, iron.port);
+  connect(iron.port, to_ambient.port_a);
+  connect(to_ambient.port_b, ambient.port);
+end Transformer;

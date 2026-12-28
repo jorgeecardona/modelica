@@ -68,6 +68,15 @@ package Electrical "Minimal analog electrical components, after Modelica.Electri
     annotation(Icon(graphics = {Line(points = {{-90, 0}, {90, 0}}), Ellipse(extent = {{-30, 30}, {30, -30}}), Text(extent = {{-24, 22}, {-8, 6}}, textString = "+"), Text(extent = {{-100.0, 62.0}, {100.0, 40.0}}, textString = "%name")}));
   end ConstantVoltage;
 
+  model SineVoltage "A sinusoidal source: v = V*sin(2*pi*f*time)"
+    extends OnePort;
+    parameter Voltage V = 1 "Amplitude";
+    parameter Real f(unit = "Hz") = 50 "Frequency";
+  equation
+    v = V * sin(6.283185307179586 * f * time);
+    annotation(Icon(graphics = {Line(points = {{-90, 0}, {90, 0}}), Ellipse(extent = {{-30, 30}, {30, -30}}), Text(extent = {{-100.0, 62.0}, {100.0, 40.0}}, textString = "%name")}));
+  end SineVoltage;
+
   model SignalVoltage "A voltage source driven by a signal: the actuator a controller moves the circuit through"
     extends OnePort;
     Blocks.InPort v_signal "Commanded voltage";

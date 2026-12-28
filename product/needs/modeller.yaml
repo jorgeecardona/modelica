@@ -27,6 +27,8 @@ needs:
     sources:
       - {kind: secondary, date: 2026-12-28, who: jorge, locator: "pm session 2026-12-28",
          quote: "do we have proper transformers as examples? thye are thermal and electric no?"}
+    proofs:
+      - "test:tests/test_transformer.py::test_the_transformer_keeps_its_ratio_and_its_energy"
 
   - id: MO-4
     text: >

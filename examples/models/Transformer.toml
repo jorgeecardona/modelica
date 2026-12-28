@@ -1,0 +1,43 @@
+summary = "A loaded 10:1 transformer: the winding and eddy current losses heat its iron."
+teaches = ["a magnetic domain between two circuits", "a winding as the electrical-magnetic converter", "losses of two domains in one thermal mass"]
+requires = ["Electrical", "Thermal", "Magnetic", "Blocks"]
+
+[parse]
+classes = ["Transformer"]
+
+[flatten]
+model = "Transformer"
+states = ["core.Phi", "iron.T"]
+index = 1
+balanced = true
+
+# Assumptions: a linear core (no saturation, no hysteresis), no leakage flux, and eddy current
+# loss proportional to (dPhi/dt)^2. With v1 = N1*dPhi/dt, v2 = N2*dPhi/dt and
+# N1*i1 + N2*i2 = R*Phi + Ke*dPhi/dt, the flux is the only electrical state.
+[simulate]
+stop = 0.2
+tolerance = 1e-10
+
+[[simulate.point]]
+t = 0.005
+values = { "core.Phi" = -1.57433153724e-05, "load.v" = 31.847748896585, "iron.T" = 293.150069980953 }
+rtol = 1e-5
+source = "reference"
+
+[[simulate.point]]
+t = 0.2
+values = { "core.Phi" = -0.002065994282, "iron.T" = 293.152963932422 }
+rtol = 1e-6
+source = "reference"
+
+# The voltage ratio of the windings is the ratio of the turns.
+[[simulate.invariant]]
+expr = "primary.v - 10*secondary.v"
+value = 0.0
+atol = 1e-6
+
+# The flux stays inside what the source can drive: V/(2*pi*f*N1) = 2.07 mWb.
+[[simulate.invariant]]
+expr = "core.Phi"
+min = -0.0022
+max = 0.0022
