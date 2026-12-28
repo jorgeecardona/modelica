@@ -54,6 +54,8 @@ needs:
     sources:
       - {kind: secondary, date: 2026-12-28, who: performance study,
          locator: "gitlab work item 4: the 178-state vowel model takes 37 to 40 s per simulated second at tolerance 1e-6"}
+    proofs:
+      - "test:tests/test_many_state_events.py::test_a_tenth_of_a_second_keeps_its_work_and_its_accuracy"
 
   - id: MO-7
     text: >

@@ -89,6 +89,9 @@ cabildo issues show <slug>
 | [FMI 3.0 import — the mode table exists, the FMU reader does not](03-08-2026-fmi-import.md) | fmi | story | L | test | open | — |
 | [An explicit loop stays one array node from flatten to the tape](11-11-2026-an-explicit-loop-stays-one-array-node-from-flatten-to-the-tape.md) | ir | story | L | test | open · @jorgeecardona | — |
 | [55 of 145 Standard Library electrical examples simulate (Analog, Machines, PowerConverters)](28-12-2026-55-of-145-standard-library-electrical-examples-simulate-analog-machines-powerconverters.md) | ir | story | L | probe | open | — |
+| [14 electrical examples stop on a condition that is not known at flatten](29-12-2026-14-electrical-examples-stop-on-a-condition-that-is-not-known-at.md) | ir | bug | M | probe | open | — |
+| [17 electrical examples stop on an array shape that is not known at flatten](29-12-2026-17-electrical-examples-stop-on-an-array-shape-that-is-not-known.md) | ir | bug | M | probe | open | — |
+| [19 electrical examples stop on a connector-array subscript that is not known at flatten](29-12-2026-19-electrical-examples-stop-on-a-connector-array-subscript-that-is-not.md) | ir | bug | M | probe | open | — |
 | [RoastingMachine's moisture is assumed, and Cropster has it measured per lot](03-08-2026-green-moisture-as-a-measurement.md) | sim | idea | S | probe | blocked · @jorge | — |
 | [`spatialDistribution()` — the one PDE the Association standardized, and we do not have it](03-08-2026-spatialdistribution.md) | sim | story | L | test | blocked | — |
 | [A Rust backend is a third dialect plus a port of radau.py, and it compiles a model to a self-contained native binary (and to WASM)](03-09-2026-a-rust-backend-is-a-third-dialect-plus-a-port-of-radau.md) | sim | idea | L | probe | in-progress · @jorgeecardona | — |
@@ -110,5 +113,5 @@ cabildo issues show <slug>
 | [No result is compared with the Standard Library reference results](28-12-2026-no-result-is-compared-with-the-standard-library-reference-results.md) | verify | spike | M | probe | open | — |
 | [The benchmark does not run the engine, so the error against tolerance is measured for HIRES only](28-12-2026-the-benchmark-does-not-run-the-engine-so-the-error-against-tolerance.md) | verify | story | S | test | open | — |
 
-_29 open — 22 open, 4 in-progress, 3 blocked; 62 done. Generated; edit the files, then `prodc issue reindex`._
+_32 open — 25 open, 4 in-progress, 3 blocked; 62 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->
