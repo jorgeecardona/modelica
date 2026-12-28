@@ -77,7 +77,7 @@ cabildo issues show <slug>
 
 ## Open now
 
-<!-- BEGIN GENERATED INDEX — `cabildo issues reindex` -->
+<!-- BEGIN GENERATED INDEX: `prodc issue reindex` -->
 | Issue | Area | Kind | Scope | Verify | Status | Waiting on |
 |---|---|---|---|---|---|---|
 | [The corpus has no way to hold a model that costs a minute to simulate, and Ring Modulator costs 74 seconds](13-08-2026-the-corpus-has-no-way-to-hold-a-model-that-costs-a.md) | ci | story | M | probe | open | — |
@@ -87,18 +87,32 @@ cabildo issues show <slug>
 | [The Association has not been told this exists, and the trademark note assumes they will be](03-08-2026-tell-the-modelica-association.md) | docs | idea | XS | inspect | open | — |
 | [FMI 3.0 export — a System as an FMU, and the two routes disagree in the docs](03-08-2026-fmi-export.md) | fmi | story | L | test | in-progress · @quiet-tars-187f2 | — |
 | [FMI 3.0 import — the mode table exists, the FMU reader does not](03-08-2026-fmi-import.md) | fmi | story | L | test | open | — |
+| [An explicit loop stays one array node from flatten to the tape](11-11-2026-an-explicit-loop-stays-one-array-node-from-flatten-to-the-tape.md) | ir | story | L | test | open · @jorgeecardona | — |
+| [55 of 145 Standard Library electrical examples simulate (Analog, Machines, PowerConverters)](28-12-2026-55-of-145-standard-library-electrical-examples-simulate-analog-machines-powerconverters.md) | ir | story | L | probe | open | — |
 | [RoastingMachine's moisture is assumed, and Cropster has it measured per lot](03-08-2026-green-moisture-as-a-measurement.md) | sim | idea | S | probe | blocked · @jorge | — |
 | [`spatialDistribution()` — the one PDE the Association standardized, and we do not have it](03-08-2026-spatialdistribution.md) | sim | story | L | test | blocked | — |
+| [A Rust backend is a third dialect plus a port of radau.py, and it compiles a model to a self-contained native binary (and to WASM)](03-09-2026-a-rust-backend-is-a-third-dialect-plus-a-port-of-radau.md) | sim | idea | L | probe | in-progress · @jorgeecardona | — |
+| [A VSCode extension is a diagram preview and an LSP today, and in-editor simulation once the Rust backend reaches WASM](03-09-2026-a-vscode-extension-is-a-diagram-preview-and-lsp-today-and-in-editor-sim-once-wasm-lands.md) | sim | idea | L | probe | open | — |
+| [An interpreter that simulates a .mo (or its flat IR) with no compilation and no artifact](03-09-2026-an-interpreter-that-simulates-a-mo-with-no-compilation.md) | sim | idea | L | probe | open · @jorgeecardona | — |
+| [A Modelica VM runs the model as bytecode in a precompiled Rust engine, so the fast path needs no compiler](08-11-2026-a-modelica-vm-runs-the-model-as-bytecode-in-a-precompiled-rust-engine.md) | sim | idea | L | test | open · @jorgeecardona | — |
 | [A stencil is emitted as n unrolled scalar blocks, so a method-of-lines model is 230,000 lines of Python at n = 10,000](09-08-2026-a-stencil-is-emitted-as-n-unrolled-scalar-blocks-so-a-method.md) | sim | story | L | probe | in-progress · @quiet-tars-187f2 | — |
 | [No component reads a measured signal, so nothing computed elsewhere can drive a model](09-08-2026-no-component-reads-a-measured-signal-so-nothing-computed-elsewhere-can-drive.md) | sim | story | S | test | blocked | — |
 | [No corpus model is worth solving two ways — nothing has several zones under one schedule](09-08-2026-no-corpus-model-is-worth-solving-two-ways-nothing-has-several-zones.md) | sim | idea | M | test | open | — |
 | [Nothing fits a parameter to data, and the reason that is hard is that parameters trade off](09-08-2026-nothing-fits-a-parameter-to-data-and-the-reason-that-is-hard.md) | sim | idea | L | probe | open | — |
+| [A simulation IR with arrays, events and parallel execution for the engine](09-11-2026-a-simulation-ir-with-arrays-events-and-parallel-execution-for-the-engine.md) | sim | idea | L | test | open · @jorgeecardona | — |
+| [What the engine can take from OpenFOAM for finite-volume PDEs](09-11-2026-what-the-engine-can-take-from-openfoam-for-finite-volume-pdes.md) | sim | idea | L | test | open · @jorgeecardona | — |
 | [Stages 2 and 3 of the benchmark: HIRES, E5, Ring Modulator, and ScalableTestSuite](10-08-2026-stages-2-and-3-of-the-benchmark-hires-e5-ring-modulator-and.md) | sim | story | L | probe | open | — |
 | [A TypeScript backend is a third dialect plus a port of radau.py, and it would put models in the browser](11-08-2026-a-typescript-backend-is-a-third-dialect-plus-a-port-of-radau.md) | sim | idea | L | probe | open | — |
-| [test_causalization_answers_or_refuses is flaky: a BudgetError that does not reproduce](31-08-2026-test-causalization-answers-or-refuses-is-flaky-a-budgeterror-that-does-not.md) | sim | bug | S | test | done | b2007eb |
+| [A simulation result has no step, rejection, Jacobian or event counts](28-12-2026-a-simulation-result-has-no-step-rejection-jacobian-or-event-counts.md) | sim | story | S | test | open | — |
+| [No test proves that the array model of GitLab issue 3 simulates](28-12-2026-no-test-proves-that-the-array-model-of-gitlab-issue-3-simulates.md) | sim | story | S | test | open | — |
+| [State events make the 178-state vowel model take 37 to 40 s per simulated second](28-12-2026-state-events-make-the-178-state-vowel-model-take-37-to-40.md) | sim | story | M | test | open | — |
+| [The speed of the 80-state stiff model is not measured by a test, and the docs do not name a backend for it](28-12-2026-the-speed-of-the-80-state-stiff-model-is-not-measured-by.md) | sim | story | S | test | open | — |
+| [There is no transformer example](28-12-2026-there-is-no-transformer-example.md) | sim | story | M | test | open | — |
 | [A fixed-step co-simulation schedule never branches, so it could be recorded once](03-08-2026-replay-a-fixed-step-cosimulation-schedule.md) | ssp | idea | M | probe | open | ssp-read-the-archive-and-run-the-master |
 | [SSP 2.0 — the master's protocol is specified and checked, and nothing reads an .ssp](03-08-2026-ssp-read-the-archive-and-run-the-master.md) | ssp | story | L | test | open | fmi-import |
 | [Composed FMUs with rollback is the workload that would justify partial-order reduction](03-08-2026-partial-order-reduction-for-composed-fmus.md) | verify | idea | L | probe | open | ssp-read-the-archive-and-run-the-master |
+| [No result is compared with the Standard Library reference results](28-12-2026-no-result-is-compared-with-the-standard-library-reference-results.md) | verify | spike | M | probe | open | — |
+| [The benchmark does not run the engine, so the error against tolerance is measured for HIRES only](28-12-2026-the-benchmark-does-not-run-the-engine-so-the-error-against-tolerance.md) | verify | story | S | test | open | — |
 
-_19 open — 14 open, 2 in-progress, 3 blocked; 51 done. Generated; edit the files, then `cabildo issues reindex`._
+_33 open — 27 open, 3 in-progress, 3 blocked; 58 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->
