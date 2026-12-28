@@ -12,6 +12,7 @@ SURFACE = {
     "Event",
     "Result",
     "SimulationError",
+    "Stats",
     "Steady",
     "SteadyError",
     "System",
