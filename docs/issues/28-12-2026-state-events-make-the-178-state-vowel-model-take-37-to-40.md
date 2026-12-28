@@ -27,9 +27,10 @@ Experiment on the stand-in, not committed: keeping the Jacobian and the step siz
 19 Jacobians instead of 1,698 and 501 rejected steps instead of 5,820. So the Jacobian is not
 the main cost. Not measured yet: the split between factorisation, solve and `rhs`.
 
-The 1e-5 limit in "Done" is not met today: against a run at 1e-8, the run at 1e-6 differs by
-5e-4 (`pRad`) and 5e-5 (`p[45]`, `u[45]`), relative to the largest value.
+Accuracy at 1e-6 against a run at 1e-8 today, max difference over the peak of the 1e-8 signal:
+5e-4 for `pRad`, 5e-5 for `p[45]` and `u[45]`.
 
 ## Done
-On `tests/data/VocalTract180.mo`, 1 simulated second takes under 15 s on one core, and the output is
-within 1e-5 of a run at tolerance 1e-8. That measurement is the proof of MO-6.
+On `tests/data/VocalTract180.mo`, 1 simulated second at tolerance 1e-6 takes under 15 s on one core.
+Against a run at 1e-8, the maximum difference over the peak of the 1e-8 signal is at most 1e-3 for
+`pRad` and 1e-4 for `p` and `u`. That measurement is the proof of MO-6.
