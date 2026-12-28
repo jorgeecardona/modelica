@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- A result says why a run is slow: `result.stats` (steps, rejected steps, Jacobians) and
+  `result.event_counts` (events for each relation, the most frequent first).
 - New example `Transformer`: two windings, a core with eddy current loss, and copper and core
   losses that heat a thermal mass. New example library `Magnetic`.
 - Python 3.14 and 3.15 are tested and supported. NumPy 2.5.2 and SciPy 1.18.1 are the first

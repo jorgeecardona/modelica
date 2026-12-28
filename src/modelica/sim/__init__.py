@@ -28,6 +28,7 @@ from modelica.sim.kernel import build as build
 from modelica.sim.matfile import read as read
 from modelica.sim.result import Event as Event
 from modelica.sim.result import Result as Result
+from modelica.sim.result import Stats as Stats
 from modelica.sim.steady import Steady as Steady
 from modelica.sim.steady import SteadyError as SteadyError
 from modelica.sim.steady import steady as steady
@@ -47,6 +48,7 @@ __all__ = [
     "Event",
     "Result",
     "SimulationError",
+    "Stats",
     "Steady",
     "SteadyError",
     "System",

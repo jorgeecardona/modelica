@@ -32,7 +32,7 @@ from modelica import ir
 from modelica.ir.evaluate import EvaluationError, evaluate
 from modelica.sim.emit import HELD, EmitError
 from modelica.sim.kernel import Kernel, build
-from modelica.sim.result import Event, Result
+from modelica.sim.result import Event, Result, Stats
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -129,6 +129,9 @@ class _Solution(Protocol):
 
     y: NDArray[np.float64]
     """The state at each of them, one row per state."""
+
+    njev: int
+    """How many times the Jacobian was evaluated."""
 
     t_events: list[NDArray[np.float64]] | None
     """The crossings, or `None` when ``events=`` was not passed at all.
@@ -395,6 +398,8 @@ class _Run:
         self.rearm: dict[int, float] = {}
         self.rearm_at = -np.inf
         """The instant `rearm` was set at; a settle at another instant starts it afresh."""
+        self.steps = 0
+        self.jacobians = 0
         self.triggers = [self._trigger(k) for k in range(kernel.events)]
 
     # -- the functions SciPy calls ------------------------------------------------------
@@ -480,6 +485,8 @@ class _Run:
         while t < stop:
             due = self._next_time(t)
             segment = self._segment(t, min(stop, due), y)
+            self.steps += len(segment.t) - 1
+            self.jacobians += segment.njev
             sampled, trajectory = self._sample(segment, grid)
             times.append(sampled)
             values.append(self._observe(sampled, trajectory))
@@ -813,4 +820,5 @@ class _Run:
             names=self.kernel.code.observed,
             values=observed,
             events=tuple(events),
+            stats=Stats(steps=self.steps, jacobians=self.jacobians),
         )

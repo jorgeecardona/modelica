@@ -43,6 +43,32 @@ platforms, `pip install modelica` installs the pure wheel, and `simulate()` uses
   on SciPy, and `result.backend` is `"python"`. With `backend="engine"` they raise a
   `SimulationError`.
 
+## Why a run is slow
+
+`Result.stats` holds the integrator's counters, and `Result.event_counts` says which relation
+fired most:
+
+```python
+from pathlib import Path
+
+from modelica.lang import parse
+from modelica.sim import causalize, flatten, simulate
+
+source = Path("examples/models/BouncingBall.mo").read_text()
+system = causalize(flatten([parse(source)], "BouncingBall"))
+result = simulate(system, stop=3.0, backend="engine")
+print(result.stats)
+print(result.event_counts)
+```
+
+```text
+Stats(steps=109, jacobians=7, rejected=0)
+{'when h <= 0': 6}
+```
+
+On SciPy `rejected` is `None`, because SciPy does not report it. A result read from a `.mat`
+file has no `stats`.
+
 ## Check which one ran
 
 `Result.backend` is `"engine"` or `"python"`:

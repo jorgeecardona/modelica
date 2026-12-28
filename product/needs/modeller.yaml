@@ -71,6 +71,8 @@ needs:
     sources:
       - {kind: secondary, date: 2026-12-28, who: performance study,
          locator: "the counters exist only on the internal runner.Run, not on Result"}
+    proofs:
+      - "test:tests/test_stats.py::test_a_result_counts_steps_jacobians_and_events"
 
 milestones:
   - id: "0.5"

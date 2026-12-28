@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from modelica.sim import vm
-from modelica.sim.result import Result
+from modelica.sim.result import Result, Stats
 from modelica.sim.runner import (
     _RUN_ARGUMENTS,  # pyright: ignore[reportPrivateUsage] - the same entry point arguments
     assemble,
@@ -486,6 +486,7 @@ def results(  # noqa: PLR0913 - the knobs of `simulate`
             values=run.result.values[states:],
             events=run.event_list,
             backend="engine",
+            stats=Stats(steps=run.steps, jacobians=run.jacobians, rejected=run.rejected),
         )
         for run in runs
     )

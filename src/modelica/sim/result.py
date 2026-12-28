@@ -8,6 +8,7 @@ asks for ``r.p.v`` gets a number rather than an explanation of why it was elimin
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Literal
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-__all__ = ["Event", "Result"]
+__all__ = ["Event", "Result", "Stats"]
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,20 @@ class Event:
 
 
 @dataclass(frozen=True)
+class Stats:
+    """What the integrator did to make a `Result`, summed over every segment between events."""
+
+    steps: int
+    """Accepted steps."""
+
+    jacobians: int
+    """Jacobian evaluations."""
+
+    rejected: int | None = None
+    """Steps tried and refused. None on SciPy, which does not report them."""
+
+
+@dataclass(frozen=True)
 class Result:
     """Time, one row per variable, and the events that interrupted the integration."""
 
@@ -53,6 +68,14 @@ class Result:
     events: tuple[Event, ...] = field(default_factory=tuple[Event, ...])
     backend: Literal["python", "engine"] = "python"
     """Who integrated: ``"engine"`` is the precompiled engine, ``"python"`` is SciPy."""
+
+    stats: Stats | None = None
+    """The integrator's counters. None for a result that was read from a file."""
+
+    @property
+    def event_counts(self) -> dict[str, int]:
+        """How many events each relation or ``when`` branch fired, the most frequent first."""
+        return dict(Counter(event.cause for event in self.events).most_common())
 
     def write(self, path: str | PathLike[str]) -> None:
         """Write this run as a Dymola-format ``.mat``, which is what the field reads.
