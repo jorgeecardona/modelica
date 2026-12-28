@@ -15,3 +15,60 @@ needs:
       simulated time in well under a minute, and the docs say which backend to use.
     sources:
       - {kind: secondary, date: 2026-11-07, locator: "https://gitlab.com/cardona-oss/modelica/-/work_items/4"}
+
+  - id: MO-3
+    text: >
+      When the modeller builds a transformer (windings, a magnetic core and its losses), they can
+      start from a shipped example that simulates, with the losses heating a thermal mass.
+    sources:
+      - {kind: secondary, date: 2026-12-28, who: jorge, locator: "pm session 2026-12-28",
+         quote: "do we have proper transformers as examples? thye are thermal and electric no?"}
+
+  - id: MO-4
+    text: >
+      When the modeller loads an electrical example from the Modelica Standard Library (Analog,
+      Machines, PowerConverters), it simulates. If it cannot, the error names the unsupported
+      construct and its source line.
+    sources:
+      - {kind: secondary, date: 2026-11-15, who: reach measurement,
+         locator: "reach.json: Analog 30/55, Machines 7/43, PowerConverters 18/47 simulate"}
+
+  - id: MO-5
+    text: >
+      When the modeller reads a simulation result, they can see that it agrees with the Modelica
+      Standard Library reference results within a stated tolerance.
+    sources:
+      - {kind: secondary, date: 2026-11-15, who: coverage notes,
+         locator: "docs/ideas/coverage.md: agreement is still unmeasured"}
+
+  - id: MO-6
+    text: >
+      When the modeller simulates a stiff model of about 180 states with thousands of state events per
+      simulated second, they can get one second of simulated time in under 15 s on one core.
+    sources:
+      - {kind: secondary, date: 2026-12-28, who: performance study,
+         locator: "gitlab work item 4: the 178-state vowel model takes 37 to 40 s per simulated second at tolerance 1e-6"}
+
+  - id: MO-7
+    text: >
+      When the modeller sets `tolerance` on a stiff benchmark model (HIRES, E5, Robertson,
+      VanDerPol), they can rely on an error of at most 20 times that value, and the docs show the
+      measurements.
+    sources:
+      - {kind: secondary, date: 2026-12-28, who: performance study,
+         locator: "HIRES error is 4 to 12 times tolerance on the engine; scripts/bench.py does not run the engine"}
+
+  - id: MO-8
+    text: >
+      When a run is slow, the modeller can read from the result the counts of steps, rejected steps,
+      Jacobians and events, and which relation fired most.
+    sources:
+      - {kind: secondary, date: 2026-12-28, who: performance study,
+         locator: "the counters exist only on the internal runner.Run, not on Result"}
+
+milestones:
+  - id: "0.5"
+    text: >
+      A modeller can write array and transformer models, trust the tolerance, and see why a run is
+      slow.
+    needs: [MO-1, MO-2, MO-3, MO-8, MO-6, MO-4, MO-7, MO-5]
