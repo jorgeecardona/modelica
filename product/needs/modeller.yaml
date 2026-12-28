@@ -8,6 +8,8 @@ needs:
       without writing a scalar model by hand.
     sources:
       - {kind: secondary, date: 2026-11-07, locator: "https://gitlab.com/cardona-oss/modelica/-/work_items/3"}
+    proofs:
+      - "test:tests/test_array_model.py::test_the_tube_with_arrays_simulates_like_the_scalar_model"
 
   - id: MO-2
     text: >

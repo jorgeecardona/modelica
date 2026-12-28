@@ -1,8 +1,8 @@
 ---
 title: No test proves that the array model of GitLab issue 3 simulates
-status: open
+status: in-progress
 area: sim
-owner: null
+owner: brave-robocop-4a2f6
 filed: 2026-12-28
 needs:
   - MO-1
