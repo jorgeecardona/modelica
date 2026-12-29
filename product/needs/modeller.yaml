@@ -80,9 +80,17 @@ needs:
     proofs:
       - "test:tests/test_stats.py::test_a_result_counts_steps_jacobians_and_events"
 
+  - id: MO-9
+    text: >
+      When the modeller simulates a Modelica Standard Library example, they can rely on results that
+      agree with the library's reference results within the stated tolerance.
+    sources:
+      - {kind: secondary, date: 2026-12-29, who: reference comparison,
+         locator: "docs/ideas/coverage.md: 35 of 91 compared examples differ from the reference results"}
+
 milestones:
   - id: "0.5"
     text: >
       A modeller can write array and transformer models, trust the tolerance, and see why a run is
       slow.
-    needs: [MO-1, MO-2, MO-3, MO-8, MO-6, MO-4, MO-7, MO-5]
+    needs: [MO-1, MO-2, MO-3, MO-8, MO-6, MO-9, MO-4, MO-7, MO-5]

@@ -7,6 +7,7 @@ filed: 2026-12-29
 kind: bug
 scope: L
 verify: probe
+needs: [MO-9]
 ---
 
 ## Measured
