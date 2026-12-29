@@ -45,7 +45,7 @@ text carries an `experiment` annotation, named by its path —
 
 ### 2026-12-29, agreement with the Standard Library reference results
 
-56 of the 91 compared examples agree with the reference results. Run it with:
+96 of the 107 compared examples agree with the reference results. Run it with:
 
 ```bash
 uv run python scripts/reach.py
@@ -53,16 +53,16 @@ uv run python scripts/agree.py
 ```
 
 The first command lists the examples that simulate (`reach.json`). The second compares each one
-and writes `agree.json`. It takes 3 minutes with 4 worker processes.
+and writes `agree.json`. It takes 4 minutes with 3 worker processes.
 
 | verdict | examples | meaning |
 | ------- | -------: | ------- |
-| agrees | 56 | every reference signal is within the tolerance |
-| differs | 35 | at least one signal is outside the tolerance |
+| agrees | 96 | every reference signal is within the tolerance |
+| differs | 11 | at least one signal is outside the tolerance |
 | no reference | 12 | the repository has no CSV file with this name |
-| does not simulate | 1 | `ResonanceCircuits` does not finish in 120 s over the reference time span |
+| does not simulate | 0 | |
 
-Table: The 104 examples that `reach.json` marks as simulating, measured on SciPy.
+Table: The 119 examples that `reach.json` marks as simulating, measured on SciPy.
 
 The reference results are the CSV files of
 [modelica/MAP-LIB_ReferenceResults](https://github.com/modelica/MAP-LIB_ReferenceResults), branch
@@ -87,49 +87,39 @@ around the reference signal.
 The samples are the solver's steps because `simulate(times=...)` with the 20126 reference instants
 of `Rectifier` does not finish in 200 s, where the run with no grid takes 1.8 s.
 
-The 35 examples that differ, with the signal that is farthest from the reference. The deviation
+The first run of the same day had 56 of 91, with 104 examples simulating. Three changes moved 26
+of its 35 differing examples. 16 more examples simulate since then: 14 agree, 2 differ.
+`ResonanceCircuits` agreed in the run on the 104, and is not in this list: it passed 120 s in
+`reach.py` on a busy machine.
+
+| change | examples |
+| ------ | -------: |
+| A redeclared component keeps the modifiers of the declaration it replaces (`offset` and `startTime` of `TrapezoidVoltage`) | 16 |
+| A scalar algebraic loop whose Newton iteration does not converge is bisected (`IdealizedOpAmpLimited` with feedback) | 6 |
+| A `fixed = true` start on a variable that is not a state sets the initial value (`wMechanical` of a DC machine) | 4 |
+
+Table: What moved 26 examples from "differs" to "agrees". The tolerance and the comparison did not change.
+
+The 11 examples that differ, with the signal that is farthest from the reference. The deviation
 is in units of the signal's range, so 1 is the whole range and the tolerance is 0.002.
 
-| example | signal | deviation |
-| ------- | ------ | --------: |
-| `Electrical.Analog.Examples.OpAmps.LCOscillator` | `opAmp.out.i` | 1.5e+03 |
-| `Electrical.Machines.Examples.DCMachines.DC_CompareCharacteristics` | `dcse.tauElectrical` | 371 |
-| `Electrical.Machines.Examples.DCMachines.DCPM_Temperature` | `loadInertia.w` | 17.6 |
-| `Mechanics.Translational.Examples.PreLoad` | `friction.v_rel` | 13.8 |
-| `Electrical.Machines.Examples.DCMachines.DCPM_QuasiStatic` | `dcpm2.tauElectrical` | 13.2 |
-| `Electrical.Analog.Examples.OpAmps.DifferentialAmplifier` | `rootMeanSquare.mean.x` | 13.1 |
-| `Mechanics.Translational.Examples.InitialConditions` | `sd1.v_rel` | 2.72 |
-| `Electrical.Analog.Examples.OpAmps.Integrator` | `integrator.opAmp.out.i` | 2.61 |
-| `Electrical.Analog.Examples.OpAmps.VoltageFollower` | `opAmp.out.i` | 2 |
-| `Electrical.PowerConverters.Examples.DCDC.HBridge.HBridge_TrianglePWM_RL` | `meanVoltage.y` | 1.69 |
-| `Electrical.Analog.Examples.OpAmps.Differentiator` | `der_.c.v` | 1.5 |
-| `Electrical.Analog.Examples.InvertingAmp` | `vIn.signalSource.y` | 1.5 |
-| `Electrical.Analog.Examples.OpAmps.ControlCircuit` | `firstOrder2A.c.v` | 1.41 |
-| `Electrical.Analog.Examples.OpAmps.InvertingAmplifier` | `gain.opAmp.out.i` | 1.33 |
-| `Electrical.Analog.Examples.OpAmps.NonInvertingAmplifier` | `buffer.opAmp.out.i` | 1.25 |
-| `Electrical.Analog.Examples.OpAmps.Subtracter` | `vOut.v` | 1 |
-| `Electrical.Analog.Examples.OpAmps.Comparator` | `opAmp.out.v` | 1 |
-| `Electrical.Analog.Examples.OpAmps.InvertingSchmittTrigger` | `opAmp.out.i` | 1 |
-| `Electrical.Analog.Examples.OpAmps.Multivibrator` | `opAmp.out.v` | 1 |
-| `Electrical.Analog.Examples.OpAmps.SchmittTrigger` | `opAmp.out.v` | 1 |
-| `Magnetic.FluxTubes.Examples.BasicExamples.QuadraticCoreAirgap` | `voltageSensor.v` | 1 |
-| `Magnetic.FluxTubes.Examples.BasicExamples.ToroidalCoreAirgap` | `voltageSensor.v` | 1 |
-| `Magnetic.FluxTubes.Examples.BasicExamples.ToroidalCoreQuadraticCrossSection` | `voltageSensor.v` | 1 |
-| `Electrical.Analog.Examples.SimpleTriacCircuit` | `simpleTriac.thyristor.vControl` | 1 |
-| `Electrical.Analog.Examples.OpAmps.LowPass` | `firstOrder.opAmp.out.i` | 1 |
-| `Electrical.PowerConverters.Examples.DCDC.ChopperStepDown.ChopperStepDown_R` | `chopperStepDown.vDC2` | 1 |
-| `Electrical.Analog.Examples.CompareTransformers` | `basicTransformer.i1` | 0.99 |
-| `Electrical.Analog.Examples.NandGate` | `Nand.C4.v` | 0.984 |
-| `Electrical.PowerConverters.Examples.DCDC.ChopperStepUp.ChopperStepUp_R` | `chopperStepUp.vDC1` | 0.762 |
-| `Electrical.Analog.Examples.CauerLowPassOPV` | `C1.v` | 0.756 |
-| `Electrical.Analog.Examples.CauerLowPassAnalog` | `C1.v` | 0.756 |
-| `Electrical.Analog.Examples.OpAmps.HighPass` | `derivative.opAmp.out.v` | 0.647 |
-| `Electrical.Analog.Examples.OpAmps.SignalGenerator` | `opAmp1.out.v` | 0.5 |
-| `Electrical.Analog.Examples.CharacteristicIdealDiodes` | `With_Ron_Goff.v` | 0.45 |
-| `Electrical.Machines.Examples.DCMachines.DCPM_withLosses` | `dcpm2.la.i` | 0.0566 |
+| example | signal | deviation | cause |
+| ------- | ------ | --------: | ----- |
+| `Mechanics.Translational.Examples.PreLoad` | `friction.v_rel` | 13.8 | not read |
+| `Electrical.Analog.Examples.OpAmps.DifferentialAmplifier` | `rootMeanSquare.mean.x` | 13.1 | not read; the loop has 3 unknowns |
+| `Electrical.PowerConverters.Examples.DCDC.HBridge.HBridge_TrianglePWM_RL` | `meanVoltage.y` | 1.69 | not read |
+| `Electrical.PowerConverters.Examples.DCAC.PolyphaseTwoLevel.PolyphaseTwoLevel_R` | `fundamentalWaveCurrent[2].mean1.y` | 1.07 | not read; simulates since this run |
+| `Electrical.Analog.Examples.OpAmps.Multivibrator` | `opAmp.out.v` | 1 | a loop with three solutions |
+| `Electrical.PowerConverters.Examples.ACDC.RectifierCenterTapmPulse.ThyristorCenterTapmPulse_RLV` | `rectifier.thyristor.idealThyristor[3].off` | 1 | not read; simulates since this run |
+| `Electrical.PowerConverters.Examples.DCDC.ChopperStepDown.ChopperStepDown_R` | `chopperStepDown.vDC2` | 1 | a pulse of 1e-12 s at 0.025 s |
+| `Electrical.Analog.Examples.NandGate` | `Nand.C7.v` | 0.878 | not read |
+| `Electrical.PowerConverters.Examples.DCDC.ChopperStepUp.ChopperStepUp_R` | `chopperStepUp.vDC1` | 0.762 | a pulse of 1e-12 s at 0.025 s |
+| `Electrical.Analog.Examples.OpAmps.Differentiator` | `der_.opAmp.out.v` | 0.5 | the state at a time event |
+| `Electrical.Analog.Examples.OpAmps.SignalGenerator` | `opAmp1.out.v` | 0.5 | a loop with three solutions |
 
-`CharacteristicIdealDiodes` is one cause read by hand: `Ideal.v` is 0 for the whole run here, and
-goes to -9.5 in the reference. The other causes are not read yet.
+The issue
+[35 of 91 Standard Library examples differ](../issues/29-12-2026-35-of-91-standard-library-examples-differ-from-the-reference-results.md)
+has what was measured for each one.
 
 ### 2026-11-15, after implicit initial equations, nested connectors and extends modifiers
 

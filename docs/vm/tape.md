@@ -96,7 +96,7 @@ Operands are register numbers unless the table says otherwise.
 | `CALL1`, `CALL2` | `dst = f(a)` or `f(a, b)`; `c` names `f` (`vm.Builtin`) |
 | `SELECT` | `dst = b if a != 0 else c` |
 | `SOLVE` | `x = A^-1 b`, dense LU over runs: `dst` is `x`, `a` is `A`, `b` is `b`, `c` is `n` |
-| `NEWTON` | run Newton block `a`: body, solve, add the step; stop at `max abs(step) < 1e-12` or after 50 rounds |
+| `NEWTON` | run Newton block `a`: body, solve, add the step; stop at `max abs(step) < 1e-12` or after 50 rounds. A block with one unknown that did not stop is bisected between its last iterate with a negative residual and its last one with a positive residual |
 | `COPY_Y_OUT`, `CLEAR_OUT` | `out = y`, `out[:a] = 0` |
 | `HOIST` | marker: every instruction before it reads only `time` and constants |
 

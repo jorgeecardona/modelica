@@ -373,3 +373,64 @@ def test_a_redeclaration_on_an_extends_clause_replaces_the_type() -> None:
     # The connect to the added port resolved: its potential equals the sink's, its flow sums to zero.
     equations = [unparse_equation(e)[0].strip() for e in model.equations]
     assert "port.extra.T = sink.T;" in equations
+
+
+# --------------------------------------------------------------------------------------
+# The modifiers of the declaration, with and without `constrainedby`
+# --------------------------------------------------------------------------------------
+
+SOURCES = """\
+package Sources "The shape of Analog.Interfaces.VoltageSource and TrapezoidVoltage"
+
+  model Signal
+    parameter Real offset = 0;
+    parameter Real startTime = 0;
+    Real y;
+  end Signal;
+
+  model Ramp
+    extends Signal;
+    parameter Real height = 1;
+  equation
+    y = offset + (if time < startTime then 0 else height * (time - startTime));
+  end Ramp;
+
+  model Source
+    replaceable Signal signal(final offset = offset, startTime = startTime);
+    parameter Real offset = 0;
+    parameter Real startTime = 0;
+  end Source;
+
+  model RampSource
+    parameter Real H = 1;
+    extends Source(redeclare Ramp signal(final height = H, startTime = 7));
+  end RampSource;
+
+end Sources;
+
+model UsesRamp
+  Sources.RampSource source(offset = -5, startTime = 3);
+end UsesRamp;
+"""
+
+
+def _binding(flat: FlatModel, name: str) -> ir.Expr | None:
+    return next(v.binding for v in flat.variables if v.name == name)
+
+
+def test_a_redeclaration_keeps_the_modifiers_of_a_declaration_with_no_constraining_clause() -> None:
+    """``signal.offset`` stays bound to the source's ``offset``, as in ``TrapezoidVoltage``."""
+    flat = flatten(parse(SOURCES), "UsesRamp")
+    assert _binding(flat, "source.signal.offset") == ir.Ref(("source", "offset"))
+    assert _binding(flat, "source.signal.height") == ir.Ref(("source", "H"))
+
+
+def test_a_modifier_of_the_redeclaration_wins_over_the_one_of_the_declaration() -> None:
+    flat = flatten(parse(SOURCES), "UsesRamp")
+    assert _binding(flat, "source.signal.startTime") == ir.IntLiteral(7)
+
+
+def test_a_redeclaration_drops_the_modifiers_of_a_declaration_with_a_constraining_clause() -> None:
+    """``R = 100`` is about the default resistor, and ``Element`` has no ``R``."""
+    flat = _flat("", "Parts.WithCapacitor")
+    assert [v.name for v in flat.variables] == ["rig.element.v", "rig.element.i", "rig.element.C"]

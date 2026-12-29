@@ -7,8 +7,15 @@ All notable changes to this project are documented here. Versions follow
 ## Unreleased
 
 - `scripts/agree.py` compares the simulating Modelica Standard Library examples with the
-  published reference results: 56 of 91 agree within 0.002 of the signal's range. The docs list
-  the 35 that differ.
+  published reference results: 96 of 107 agree within 0.002 of the signal's range. The docs list
+  the 11 that differ.
+- A redeclared component keeps the modifiers of the declaration it replaces when that declaration
+  has no `constrainedby`. `TrapezoidVoltage` and the other sources built on `VoltageSource` use
+  their `offset` and `startTime` now; before, both were 0.
+- An algebraic loop through a limiter is solved: `IdealizedOpAmpLimited` with feedback follows its
+  input. Before, the output stayed at one of the supply limits.
+- A `fixed = true` start on a variable that is not a state sets the initial value:
+  `wMechanical(fixed = true, start = wNominal)` starts a DC machine at its nominal speed.
 - The docs show the error of the engine on HIRES, E5, Robertson and VanDerPol for each
   `tolerance` from 1e-4 to 1e-8: at most 4.4 times `absolute + tolerance * |y|`. A test asserts at
   most 20. `moon run :bench` measures the engine and E5 too.

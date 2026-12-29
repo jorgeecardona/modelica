@@ -13,6 +13,7 @@ use std::slice;
 include!("radau.rs");
 
 const ITERATIONS: usize = 50;
+const BISECTIONS: usize = 200;
 const TOLERANCE: f64 = 1e-12;
 const INSTR: usize = 5;
 const FUNCTION: usize = 4;
@@ -475,18 +476,41 @@ impl Program {
         }
     }
 
+    /// Newton on the block; a scalar block that does not converge is bisected, as
+    /// `Emitter.iteration` in `emit.py`. `block.right` holds the negated residual, so a
+    /// positive value there is a negative residual.
     fn newton(&self, function: &Function, block: &Newton, f: &mut Frame) {
         let n = block.unknowns.len();
+        let (mut lo, mut hi): (Option<f64>, Option<f64>) = (None, None);
         for _ in 0..ITERATIONS {
             self.run(function, block.body, f);
+            if n == 1 {
+                let negated = f.r[block.right];
+                if negated > 0.0 { lo = Some(f.r[block.unknowns[0]]); }
+                else if negated < 0.0 { hi = Some(f.r[block.unknowns[0]]); }
+            }
             solve(f.r, f.a, f.b, n, block.matrix, block.right, block.step);
             let mut largest: f64 = 0.0;
             for (k, &u) in block.unknowns.iter().enumerate() {
                 let x = f.r[block.step + k];
                 f.r[u] += x;
-                largest = largest.max(x.abs());
+                // `f64::max` drops a NaN, and a NaN step is not a converged one.
+                if x.is_nan() || x.abs() > largest { largest = x.abs(); }
             }
-            if largest < TOLERANCE { break; }
+            if largest < TOLERANCE { return; }
+        }
+        let (Some(mut lo), Some(mut hi)) = (lo, hi) else { return };
+        if !(lo.is_finite() && hi.is_finite()) { return; }
+        let u = block.unknowns[0];
+        for _ in 0..BISECTIONS {
+            let middle = 0.5 * (lo + hi);
+            f.r[u] = middle;
+            self.run(function, block.body, f);
+            let negated = f.r[block.right];
+            if negated > 0.0 { lo = middle; }
+            else if negated < 0.0 { hi = middle; }
+            else { break; }
+            if (hi - lo).abs() <= TOLERANCE * middle.abs().max(1.0) { break; }
         }
     }
 

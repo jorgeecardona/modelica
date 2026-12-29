@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from modelica.ir.system import Block, Mode, System
 
 __all__ = [
+    "BISECTIONS",
     "HELD",
     "ITERATIONS",
     "TOLERANCE",
@@ -123,6 +124,9 @@ ITERATIONS: Final = 50
 
 TOLERANCE: Final = 1e-12
 """Step size below which a Newton iteration counts as converged."""
+
+BISECTIONS: Final = 200
+"""Halvings of the bracket when the Newton iteration of a scalar block did not converge."""
 
 
 class EmitError(Exception):
@@ -1213,17 +1217,46 @@ class Emitter:
         return [*guess, *self.iteration(block, jacobian), *keep]
 
     def iteration(self, block: Block, jacobian: list[list[ir.Expr]]) -> list[str]:
+        """Newton on the block; a scalar block that does not converge is bisected.
+
+        A limiter with a large gain (``IdealizedOpAmpLimited``: ``v_out`` is ``V0 * v_in``
+        limited to the supply) has slope zero where it is limited, so Newton started there
+        jumps between the two limits and never reaches the linear part. The loop keeps the
+        last iterate with a negative residual and the last one with a positive residual.
+        When the iterations run out and it holds both, and both are finite, it halves that
+        bracket instead of returning the last iterate. A block with two or more unknowns has no such fallback.
+        """
         residuals = [residual(equation) for equation in block.equations]
         negated = [ir.Unary("-", r) for r in residuals]
         header = f"for _ in range({ITERATIONS}):"
         if len(block.unknowns) == 1:
             name = self.symbols[block.unknowns[0]]
+            value = self.expr(residuals[0])
             return [
+                "_lo = _hi = None",
                 header,
-                f"    _step = {self.expr(negated[0])} / ({self.expr(jacobian[0][0])})",
+                f"    _res = {value}",
+                "    if _res < 0.0:",
+                f"        _lo = {name}",
+                "    elif _res > 0.0:",
+                f"        _hi = {name}",
+                f"    _step = -_res / ({self.expr(jacobian[0][0])})",
                 f"    {name} = {name} + _step",
                 f"    if abs(_step) < {TOLERANCE}:",
                 "        break",
+                "else:",
+                "    if _lo is not None and _hi is not None and abs(_hi - _lo) < float('inf'):",
+                f"        for _ in range({BISECTIONS}):",
+                f"            {name} = 0.5 * (_lo + _hi)",
+                f"            _res = {value}",
+                "            if _res < 0.0:",
+                f"                _lo = {name}",
+                "            elif _res > 0.0:",
+                f"                _hi = {name}",
+                "            else:",
+                "                break",
+                f"            if abs(_hi - _lo) <= {TOLERANCE} * max(1.0, abs({name})):",
+                "                break",
             ]
         lines = [header, *self.system_lines(block, jacobian, negated, indent="    ")]
         lines.extend(
@@ -1684,6 +1717,10 @@ class Emitter:
         An initial equation that is not an explicit value (``PI.y = PI.y_start``) is solved for
         the one state it reads that no other initial equation sets and that is not
         ``fixed = true``. Zero or several such states are refused by name.
+
+        A ``fixed = true`` start on a continuous variable that is not a state is such an
+        equation, ``variable = start``. It is solved the same way when it reads one free
+        state, and it is not refused when it reads none or several.
         """
         system = self.system
         targets = {name for name, _ in pending}
@@ -1745,6 +1782,42 @@ class Emitter:
                 )
             targets.add(free[0][0])
             solved.append(free[0])
+        # `wMechanical(fixed = true, start = wNominal)` on a DC machine: the variable is not a
+        # state, the rotor inertia's `w` is. The fixed start is the initial equation
+        # `wMechanical = wNominal`, solved like the ones above. One that reads no free state
+        # says nothing new, and one that reads several is left for a later pass of the loop,
+        # when another fixed start has taken one of them.
+        waiting: list[ir.Expr] = []
+        for variable in system.variables:
+            if (
+                not variable.fixed
+                or variable.name in keep
+                or variable.variability != "continuous"
+                or variable.base_type != "Real"
+            ):
+                continue
+            start = variable.start if variable.start is not None else ir.RealLiteral(0.0)
+            try:
+                waiting.append(rewrite(ir.Binary("-", ir.Ref((variable.name,)), start), 0))
+            except EmitError:
+                continue
+        progress = True
+        while waiting and progress:
+            progress = False
+            for difference in tuple(waiting):
+                free = [
+                    name
+                    for name in dict.fromkeys(names(difference))
+                    if name in states and name not in targets and not system[name].fixed
+                ]
+                if len(free) > 1:
+                    continue
+                waiting.remove(difference)
+                solution = solve_for(difference, free[0]) if free else None
+                if solution is not None:
+                    targets.add(free[0])
+                    solved.append((free[0], solution))
+                    progress = True
         return solved
 
     def initial(self) -> str:

@@ -30,6 +30,7 @@ from modelica.ir.derive import simplify
 from modelica.ir.flat import at_cell, element, index_at, indices_at
 from modelica.ir.rewrite import names, residual, substitute
 from modelica.sim.emit import (
+    BISECTIONS,
     ITERATIONS,
     TOLERANCE,
     EmitError,
@@ -262,7 +263,8 @@ class NewtonBlock:
     """An implicit block: ``body`` fills ``A`` and ``b`` from the current unknowns.
 
     The engine repeats: run ``body``, solve ``A x = b`` into the ``x`` registers, add ``x`` to
-    the unknowns, stop when ``max |x| < TOLERANCE`` or after `ITERATIONS` rounds.
+    the unknowns, stop when ``max |x| < TOLERANCE`` or after `ITERATIONS` rounds. A block with
+    one unknown that did not stop is bisected, as `Emitter.iteration` says.
     """
 
     unknowns: tuple[int, ...]
@@ -3052,12 +3054,39 @@ class _Machine:
     def newton(self, function: Function, block: NewtonBlock) -> None:
         r = self.r
         n = len(block.unknowns)
+        lo: float | None = None
+        hi: float | None = None
         for _ in range(ITERATIONS):
             self.run(function, block.body)
+            if n == 1:
+                # `right` holds the negated residual.
+                if r[block.right] > 0.0:
+                    lo = r[block.unknowns[0]]
+                elif r[block.right] < 0.0:
+                    hi = r[block.unknowns[0]]
             self.solve(n, block.matrix, block.right, block.step)
             for position, unknown in enumerate(block.unknowns):
                 r[unknown] = float(np.float64(r[unknown]) + r[block.step + position])
             if max(abs(r[block.step + k]) for k in range(n)) < TOLERANCE:
+                return
+        if lo is not None and hi is not None and math.isfinite(lo) and math.isfinite(hi):
+            self.bisect(function, block, lo, hi)
+
+    def bisect(self, function: Function, block: NewtonBlock, lo: float, hi: float) -> None:
+        """Halve ``[lo, hi]``, the residual negative at ``lo`` and positive at ``hi``."""
+        r = self.r
+        unknown = block.unknowns[0]
+        for _ in range(BISECTIONS):
+            middle = 0.5 * (lo + hi)
+            r[unknown] = middle
+            self.run(function, block.body)
+            if r[block.right] > 0.0:
+                lo = middle
+            elif r[block.right] < 0.0:
+                hi = middle
+            else:
+                break
+            if abs(hi - lo) <= TOLERANCE * max(1.0, abs(middle)):
                 break
 
 

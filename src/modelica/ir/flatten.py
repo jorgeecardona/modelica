@@ -2463,10 +2463,15 @@ def _redeclared(member: Member, outer: ir.Modification, writer: Scope, path: _Pa
     its replacement type resolves there. Handing both to the same scope would find the
     wrong class, or fail to find one at all, in any model whose parts are packaged.
 
-    The replacement's modification replaces the declaration's own rather than merging with
-    it, because they describe different classes: ``replaceable Resistor e(R = 100)`` says
-    nothing about the capacitor that arrives in its place, and carrying ``R = 100`` over
-    would set an attribute that no longer exists.
+    With no ``constrainedby``, the declared type is the constraint and the modifiers of the
+    declaration belong to it, so they stay on the replacement (Modelica 3.6, section 7.3.2).
+    ``replaceable SignalSource signalSource(final offset = offset)`` in ``VoltageSource`` keeps
+    ``offset`` when ``TrapezoidVoltage`` redeclares ``signalSource``. A modifier the
+    redeclaration writes on the same name wins. The binding of the declaration is not kept.
+
+    With a ``constrainedby``, the modifiers of the declaration describe the default class
+    only and are dropped: ``replaceable Resistor e(R = 100) constrainedby Element`` says
+    nothing about the capacitor that arrives in its place.
     """
     name = ".".join(path)
     replacement = outer.redeclare
@@ -2483,6 +2488,19 @@ def _redeclared(member: Member, outer: ir.Modification, writer: Scope, path: _Pa
             f" replace {original.type_name!r} here"
         )
     _check_constraint(name, original, replacement, member.scope, writer)
+    kept: tuple[Inherited, ...] = ()
+    if not original.constraining:
+        # Weakest first: the declaration, what `extends` clauses wrote on it, then the
+        # redeclaration again so that it wins over both. Each resolves where it was written.
+        kept = tuple(
+            Inherited(replace(mod.modification, value=None), mod.scope)
+            for mod in (
+                Inherited(original.modification, member.scope),
+                *member.mods,
+                Inherited(replacement.modification, writer),
+            )
+            if mod.modification.entries
+        )
     return Member(
         component=replace(
             original,
@@ -2491,7 +2509,7 @@ def _redeclared(member: Member, outer: ir.Modification, writer: Scope, path: _Pa
             dimensions=replacement.dimensions or original.dimensions,
         ),
         scope=writer,
-        mods=(),
+        mods=kept,
     )
 
 
