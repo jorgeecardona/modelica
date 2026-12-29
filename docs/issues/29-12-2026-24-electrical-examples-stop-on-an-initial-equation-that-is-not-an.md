@@ -1,9 +1,10 @@
 ---
 title: 24 electrical examples stop on an initial equation that is not an explicit value for one state
-status: open
+status: done
 area: sim
 owner: null
 filed: 2026-12-29
+fixed_in: 0a99df9
 needs:
   - MO-4
 kind: story
