@@ -1,9 +1,10 @@
 ---
 title: 55 of 145 Standard Library electrical examples simulate (Analog, Machines, PowerConverters)
-status: open
+status: done
 area: ir
 owner: null
 filed: 2026-12-28
+fixed_in: 3606f97
 needs:
   - MO-4
 kind: story

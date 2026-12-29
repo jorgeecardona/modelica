@@ -88,7 +88,6 @@ cabildo issues show <slug>
 | [FMI 3.0 export — a System as an FMU, and the two routes disagree in the docs](03-08-2026-fmi-export.md) | fmi | story | L | test | in-progress · @quiet-tars-187f2 | — |
 | [FMI 3.0 import — the mode table exists, the FMU reader does not](03-08-2026-fmi-import.md) | fmi | story | L | test | open | — |
 | [An explicit loop stays one array node from flatten to the tape](11-11-2026-an-explicit-loop-stays-one-array-node-from-flatten-to-the-tape.md) | ir | story | L | test | open · @jorgeecardona | — |
-| [55 of 145 Standard Library electrical examples simulate (Analog, Machines, PowerConverters)](28-12-2026-55-of-145-standard-library-electrical-examples-simulate-analog-machines-powerconverters.md) | ir | story | L | probe | open | — |
 | [17 electrical examples stop on an array shape that is not known at flatten](29-12-2026-17-electrical-examples-stop-on-an-array-shape-that-is-not-known.md) | ir | bug | M | probe | open | — |
 | [6 electrical examples stop in Blocks.Continuous.TransferFunction: each, b[:] and vector()](29-12-2026-6-electrical-examples-stop-in-blocks-continuous-transferfunction-each-b-and-vector.md) | ir | story | M | probe | open | — |
 | [HeatingNPN_NORGate and HeatingPNP_NORGate stop at t = 0: every capacitance is 0, so der(C.v) has the coefficient 0](29-12-2026-heatingnpn-norgate-and-heatingpnp-norgate-stop-at-t-0-every-capacitance-is.md) | ir | story | M | probe | open | — |
@@ -115,5 +114,5 @@ cabildo issues show <slug>
 | [SSP 2.0 — the master's protocol is specified and checked, and nothing reads an .ssp](03-08-2026-ssp-read-the-archive-and-run-the-master.md) | ssp | story | L | test | open | fmi-import |
 | [Composed FMUs with rollback is the workload that would justify partial-order reduction](03-08-2026-partial-order-reduction-for-composed-fmus.md) | verify | idea | L | probe | open | ssp-read-the-archive-and-run-the-master |
 
-_34 open — 28 open, 3 in-progress, 3 blocked; 73 done. Generated; edit the files, then `prodc issue reindex`._
+_33 open — 27 open, 3 in-progress, 3 blocked; 74 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->
