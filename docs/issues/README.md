@@ -89,9 +89,8 @@ cabildo issues show <slug>
 | [FMI 3.0 import — the mode table exists, the FMU reader does not](03-08-2026-fmi-import.md) | fmi | story | L | test | open | — |
 | [An explicit loop stays one array node from flatten to the tape](11-11-2026-an-explicit-loop-stays-one-array-node-from-flatten-to-the-tape.md) | ir | story | L | test | open · @jorgeecardona | — |
 | [55 of 145 Standard Library electrical examples simulate (Analog, Machines, PowerConverters)](28-12-2026-55-of-145-standard-library-electrical-examples-simulate-analog-machines-powerconverters.md) | ir | story | L | probe | open | — |
-| [14 electrical examples stop on a condition that is not known at flatten](29-12-2026-14-electrical-examples-stop-on-a-condition-that-is-not-known-at.md) | ir | bug | M | probe | open | — |
 | [17 electrical examples stop on an array shape that is not known at flatten](29-12-2026-17-electrical-examples-stop-on-an-array-shape-that-is-not-known.md) | ir | bug | M | probe | open | — |
-| [19 electrical examples stop on a connector-array subscript that is not known at flatten](29-12-2026-19-electrical-examples-stop-on-a-connector-array-subscript-that-is-not.md) | ir | bug | M | probe | open | — |
+| [6 electrical examples stop in Blocks.Continuous.TransferFunction: each, b[:] and vector()](29-12-2026-6-electrical-examples-stop-in-blocks-continuous-transferfunction-each-b-and-vector.md) | ir | story | M | probe | open | — |
 | [RoastingMachine's moisture is assumed, and Cropster has it measured per lot](03-08-2026-green-moisture-as-a-measurement.md) | sim | idea | S | probe | blocked · @jorge | — |
 | [`spatialDistribution()` — the one PDE the Association standardized, and we do not have it](03-08-2026-spatialdistribution.md) | sim | story | L | test | blocked | — |
 | [A Rust backend is a third dialect plus a port of radau.py, and it compiles a model to a self-contained native binary (and to WASM)](03-09-2026-a-rust-backend-is-a-third-dialect-plus-a-port-of-radau.md) | sim | idea | L | probe | in-progress · @jorgeecardona | — |
@@ -106,11 +105,12 @@ cabildo issues show <slug>
 | [What the engine can take from OpenFOAM for finite-volume PDEs](09-11-2026-what-the-engine-can-take-from-openfoam-for-finite-volume-pdes.md) | sim | idea | L | test | open · @jorgeecardona | — |
 | [Stages 2 and 3 of the benchmark: HIRES, E5, Ring Modulator, and ScalableTestSuite](10-08-2026-stages-2-and-3-of-the-benchmark-hires-e5-ring-modulator-and.md) | sim | story | L | probe | open | — |
 | [A TypeScript backend is a third dialect plus a port of radau.py, and it would put models in the browser](11-08-2026-a-typescript-backend-is-a-third-dialect-plus-a-port-of-radau.md) | sim | idea | L | probe | open | — |
+| [24 electrical examples stop on an initial equation that is not an explicit value for one state](29-12-2026-24-electrical-examples-stop-on-an-initial-equation-that-is-not-an.md) | sim | story | L | probe | open | — |
 | [A fixed-step co-simulation schedule never branches, so it could be recorded once](03-08-2026-replay-a-fixed-step-cosimulation-schedule.md) | ssp | idea | M | probe | open | ssp-read-the-archive-and-run-the-master |
 | [SSP 2.0 — the master's protocol is specified and checked, and nothing reads an .ssp](03-08-2026-ssp-read-the-archive-and-run-the-master.md) | ssp | story | L | test | open | fmi-import |
 | [Composed FMUs with rollback is the workload that would justify partial-order reduction](03-08-2026-partial-order-reduction-for-composed-fmus.md) | verify | idea | L | probe | open | ssp-read-the-archive-and-run-the-master |
 | [No result is compared with the Standard Library reference results](28-12-2026-no-result-is-compared-with-the-standard-library-reference-results.md) | verify | spike | M | probe | open | — |
 | [The benchmark does not run the engine, so the error against tolerance is measured for HIRES only](28-12-2026-the-benchmark-does-not-run-the-engine-so-the-error-against-tolerance.md) | verify | story | S | test | open | — |
 
-_31 open — 25 open, 3 in-progress, 3 blocked; 63 done. Generated; edit the files, then `prodc issue reindex`._
+_31 open — 25 open, 3 in-progress, 3 blocked; 65 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->

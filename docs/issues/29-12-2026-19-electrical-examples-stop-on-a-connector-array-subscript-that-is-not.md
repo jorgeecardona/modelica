@@ -1,9 +1,10 @@
 ---
 title: 19 electrical examples stop on a connector-array subscript that is not known at flatten
-status: open
+status: done
 area: ir
 owner: null
 filed: 2026-12-29
+fixed_in: db413b2
 needs:
   - MO-4
 kind: bug

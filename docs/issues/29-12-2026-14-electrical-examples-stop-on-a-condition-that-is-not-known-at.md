@@ -1,9 +1,10 @@
 ---
 title: 14 electrical examples stop on a condition that is not known at flatten
-status: open
+status: done
 area: ir
 owner: null
 filed: 2026-12-29
+fixed_in: 5708eee
 needs:
   - MO-4
 kind: bug
