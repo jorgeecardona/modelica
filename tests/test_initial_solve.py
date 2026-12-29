@@ -57,5 +57,5 @@ def test_an_implicit_initial_equation_solves_for_its_free_state(
 
 def test_a_fixed_state_is_not_the_one_solved_for() -> None:
     source = SOURCE.replace("Real x;", "Real x(start = 0, fixed = true);")
-    with pytest.raises(EmitError, match="exactly one free state"):
+    with pytest.raises(EmitError, match="does not follow from the others"):
         simulate(causalize(flatten(parse(source), "PI")), stop=1.0, backend="python")

@@ -119,6 +119,14 @@ class Block:
     variable came out.
     """
 
+    written: tuple[ir.Equal, ...] = ()
+    """The equations of a torn block as they were before tearing, one per solved variable.
+
+    The initial equations are solved together with these, not with the torn form: a torn
+    assignment may divide by a coefficient that is zero at the start. Empty for a block
+    that was not torn, where ``equations`` are the equations as written.
+    """
+
     @property
     def solved(self) -> tuple[str, ...]:
         """Every variable this block computes: the ones it iterates on, then the torn ones."""

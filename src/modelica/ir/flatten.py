@@ -31,7 +31,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from functools import cache
@@ -53,7 +54,7 @@ from modelica.ir.flat import (
     at_cell,
     element,
 )
-from modelica.ir.rewrite import names, substitute
+from modelica.ir.rewrite import first_span, names, substitute
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -317,7 +318,8 @@ def _binding_on_later_member(
     The binding is the one an ``extends`` clause writes (the last such clause decides) or
     else the declared one. ``later`` holds the names of the members the class has not
     declared yet. Returns None for a parameter or a constant, for a component of a class
-    other than a ``type``, and when a modification from outside replaces the binding.
+    other than a ``type`` or a signal connector, and when a modification from outside
+    replaces the binding.
     """
     component = member.component
     if component.variability in {"parameter", "constant"} or outer.value is not None:
@@ -330,7 +332,12 @@ def _binding_on_later_member(
     if not {name.split(".", 1)[0] for name in names(value)} & later:
         return None
     resolved = member.scope.resolve(component.type_name)
-    if isinstance(resolved, Found) and resolved.cls.restriction != "type":
+    # A signal connector (`connector RealOutput = output Real`) is a scalar, like a type.
+    if (
+        isinstance(resolved, Found)
+        and resolved.cls.restriction != "type"
+        and _signal_base(resolved, member.scope) is None
+    ):
         return None
     return value, scope
 
@@ -1837,6 +1844,37 @@ def _size_of_argument(node: ir.Expr) -> ir.Expr | None:
             return None
 
 
+def _declared_at(cls: ir.Class) -> ir.Span | None:
+    """The position of the first component of ``cls``: a class has no position of its own."""
+    return next((c.span for c in cls.components if c.span is not None), None)
+
+
+@contextmanager
+def _positioned(where: ir.Span | None) -> Generator[None]:
+    """Add ``where`` to a `FlattenError` raised inside that names no source position."""
+    try:
+        yield
+    except _ShapeNotKnownYetError:
+        raise
+    except FlattenError as error:
+        if error.args and isinstance(error.args[0], str):
+            error.args = (_located(error.args[0], where), *error.args[1:])
+        raise
+
+
+def _no_single_body(found: Found) -> str:
+    """The refusal of a function with no algorithm section, or with several."""
+    name = found.cls.name
+    count = len(found.cls.algorithms)
+    reason = (
+        "has no algorithm section (an external function), and it is not one of the"
+        " external functions this toolchain computes"
+        if count == 0
+        else f"needs exactly one algorithm section, not {count}"
+    )
+    return _located(f"function {name!r} {reason}", _declared_at(found.cls))
+
+
 def _inline(found: Found, scope: Scope, call: ir.Call, depth: int) -> ir.Expr:
     """One call, replaced by the expression its body assigns to the output."""
     name = found.cls.name
@@ -1851,9 +1889,7 @@ def _inline(found: Found, scope: Scope, call: ir.Call, depth: int) -> ir.Expr:
         # Written in C, so there is no body; `evaluate` computes it once its arguments are known.
         return ir.Call(qualified, tuple(_inline_calls(a, scope, depth + 1) for a in call.args))
     if len(found.cls.algorithms) != 1:
-        raise FlattenError(
-            f"function {name!r} needs exactly one algorithm section, not {len(found.cls.algorithms)}"
-        )
+        raise FlattenError(_no_single_body(found))
 
     components = [m.component for m in merged.members.values()]
     inputs = [c for c in components if c.causality == "input"]
@@ -1867,7 +1903,8 @@ def _inline(found: Found, scope: Scope, call: ir.Call, depth: int) -> ir.Expr:
             # A local may be bound to the locals above it: `Real T[2, m] = 2 / m * {cos(phi), ...}`.
             bound = _substitute(component.modification.value, environment)
             environment[component.name] = _size_of_argument(bound) or bound
-    environment = _sequence(found.cls.algorithms[0], environment, f"function {name!r}")
+    with _positioned(_declared_at(found.cls)):
+        environment = _sequence(found.cls.algorithms[0], environment, f"function {name!r}")
 
     # A function with more than one output, called where a single value is expected, yields its
     # first output; the rest are computed by the same run of the body and then discarded. (The
@@ -1877,7 +1914,9 @@ def _inline(found: Found, scope: Scope, call: ir.Call, depth: int) -> ir.Expr:
     wanted = outputs[0]
     result = environment.get(wanted.name) or _assembled(wanted.name, environment)
     if result is None:
-        raise FlattenError(f"function {name!r} never assigns its output {wanted.name!r}")
+        raise FlattenError(
+            _located(f"function {name!r} never assigns its output {wanted.name!r}", wanted.span)
+        )
     # A name the body reads that is not a local -- an enumeration literal, a package constant, the
     # `Modelica.Constants.T_zero` the unit conversions add -- is resolved in the function's own scope,
     # the same rewrite an equation gets, before prefixing would try to make it a variable.
@@ -1907,9 +1946,7 @@ def _inline_all(found: Found, scope: Scope, call: ir.Call, depth: int) -> dict[s
     if merged.equations or merged.initial_equations:
         raise FlattenError(f"function {name!r} has an equation section; a function has a body")
     if len(found.cls.algorithms) != 1:
-        raise FlattenError(
-            f"function {name!r} needs exactly one algorithm section, not {len(found.cls.algorithms)}"
-        )
+        raise FlattenError(_no_single_body(found))
     components = [m.component for m in merged.members.values()]
     inputs = [c for c in components if c.causality == "input"]
     outputs = [c for c in components if c.causality == "output"]
@@ -1919,13 +1956,19 @@ def _inline_all(found: Found, scope: Scope, call: ir.Call, depth: int) -> dict[s
             # A local may be bound to the locals above it: `Real T[2, m] = 2 / m * {cos(phi), ...}`.
             bound = _substitute(component.modification.value, environment)
             environment[component.name] = _size_of_argument(bound) or bound
-    environment = _sequence(found.cls.algorithms[0], environment, f"function {name!r}")
+    with _positioned(_declared_at(found.cls)):
+        environment = _sequence(found.cls.algorithms[0], environment, f"function {name!r}")
     local = frozenset(merged.members)
     written: dict[str, ir.Expr] = {}
     for component in outputs:
         value = environment.get(component.name) or _assembled(component.name, environment)
         if value is None:
-            raise FlattenError(f"function {name!r} never assigns its output {component.name!r}")
+            raise FlattenError(
+                _located(
+                    f"function {name!r} never assigns its output {component.name!r}",
+                    component.span,
+                )
+            )
         # As in `_inline`: a package constant or an enumeration literal the body reads is resolved in
         # the function's own scope before prefixing sees it.
         written[component.name] = _inline_calls(_literals(value, inner, local), inner, depth + 1)
@@ -2160,8 +2203,11 @@ def _run(  # noqa: PLR0911 - one case per statement form
             # Named in Modelica's words rather than the node's: the reader wrote `while`,
             # and `WhileStatement` is this toolchain's business, not theirs.
             raise FlattenError(
-                f"{where} uses {_SPELLING[type(statement)]}, which cannot be turned into an"
-                f" expression; statements here may assign and branch, and nothing else"
+                _located(
+                    f"{where} uses {_SPELLING[type(statement)]}, which cannot be turned into"
+                    f" an expression; statements here may assign and branch, and nothing else",
+                    first_span(statement),
+                )
             )
 
 
@@ -3056,7 +3102,7 @@ class _Flattener:
             " by name or by its constructor"
         )
 
-    def instantiate(  # noqa: C901, PLR0912, PLR0913, PLR0917 -- one pass over one class, and the
+    def instantiate(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 -- one pass over one class, and the
         # `inner` declarations it can see have to travel with it: they are a property of
         # where the instance *sits*, which no other argument carries.
         self,
@@ -3118,15 +3164,16 @@ class _Flattener:
                 late.append((ir.Equal(ir.Ref((name,)), binding[0]), binding[1]))
                 placed = _without_binding(member)
             try:
-                self._component(
-                    placed,
-                    (*prefix, name),
-                    outer.entries.get(name, ir.EMPTY),
-                    floor,
-                    local,
-                    writer=scope,
-                    inners=visible,
-                )
+                with _positioned(placed.component.span):
+                    self._component(
+                        placed,
+                        (*prefix, name),
+                        outer.entries.get(name, ir.EMPTY),
+                        floor,
+                        local,
+                        writer=scope,
+                        inners=visible,
+                    )
             except _ShapeNotKnownYetError as failure:
                 if failure.path != (*prefix, name):
                     raise
@@ -3135,33 +3182,40 @@ class _Flattener:
                 conditional.append((name, member))
         self._resolve_parameter_values(started)
         for name, member in conditional:
-            self._component(
-                member,
-                (*prefix, name),
-                outer.entries.get(name, ir.EMPTY),
-                floor,
-                local,
-                writer=scope,
-                inners=visible,
-            )
+            with _positioned(member.component.span):
+                self._component(
+                    member,
+                    (*prefix, name),
+                    outer.entries.get(name, ir.EMPTY),
+                    floor,
+                    local,
+                    writer=scope,
+                    inners=visible,
+                )
+        # A refusal inside an equation or a section gets the position of that equation, or
+        # of the first component of the class when the section names none.
         for equation, writer in late:
-            self._equation(equation, prefix, local, scope=writer, outer=resolved_outer)
+            with _positioned(first_span(equation)):
+                self._equation(equation, prefix, local, scope=writer, outer=resolved_outer)
         for equation in merged.equations:
             writer = merged.writers.get(id(equation), inner)
-            self._equation(equation, prefix, local, scope=writer, outer=resolved_outer)
+            with _positioned(first_span(equation)):
+                self._equation(equation, prefix, local, scope=writer, outer=resolved_outer)
         for equation in merged.initial_equations:
             writer = merged.writers.get(id(equation), inner)
-            self._equation(
-                equation, prefix, local, scope=writer, outer=resolved_outer, initial=True
-            )
-        for section in found.cls.algorithms:
-            for equation in _section_equations(section, found.cls.name):
-                self._equation(equation, prefix, local, scope=inner, outer=resolved_outer)
-        for section in found.cls.initial_algorithms:
-            for equation in _section_equations(section, found.cls.name):
+            with _positioned(first_span(equation)):
                 self._equation(
-                    equation, prefix, local, scope=inner, outer=resolved_outer, initial=True
+                    equation, prefix, local, scope=writer, outer=resolved_outer, initial=True
                 )
+        with _positioned(_declared_at(found.cls)):
+            for section in found.cls.algorithms:
+                for equation in _section_equations(section, found.cls.name):
+                    self._equation(equation, prefix, local, scope=inner, outer=resolved_outer)
+            for section in found.cls.initial_algorithms:
+                for equation in _section_equations(section, found.cls.name):
+                    self._equation(
+                        equation, prefix, local, scope=inner, outer=resolved_outer, initial=True
+                    )
 
     def _scoping(
         self, merged: Effective, prefix: _Path, inherited: Mapping[str, _Path]
@@ -3438,9 +3492,11 @@ class _Flattener:
 
         ``T[m] = T_ref``, with ``T_ref[m]`` declared after ``T``: the two shapes are the same,
         or the binding is not legal, so the later array is read with the shape of this one.
+        The same holds for a modification inside the declaration, ``R[m](R = rm)``.
         """
         found: dict[_Path, tuple[int, ...]] = {}
-        for mod in mods:
+
+        def read(mod: ir.Modification) -> None:
             match mod.value:
                 case ir.Ref(parts=(name,)) if (name,) not in known and self.ranks.get(
                     (*here, name)
@@ -3448,6 +3504,12 @@ class _Flattener:
                     found[name,] = sizes
                 case _:
                     pass
+            # `Resistor R[N + 1](R = rm)`, with `rm[N + 1]` declared after `R` (`OLine`).
+            for entry in mod.entries.values():
+                read(entry)
+
+        for mod in mods:
+            read(mod)
         return found
 
     def _scalar_statements(self, statement: ir.Statement) -> tuple[ir.Statement, ...]:
@@ -3811,7 +3873,8 @@ class _Flattener:
                                 ),
                             )
                             for branch in branches
-                        )
+                        ),
+                        first_span(equation),
                     )
                 )
             case ir.IfEquation():
@@ -4591,7 +4654,8 @@ def _resolve_boolean_when_conditions(  # noqa: C901 - two walks, one case per no
         ir.When(
             tuple(
                 ir.WhenBranch(resolved(branch.condition), branch.body) for branch in when.branches
-            )
+            ),
+            when.span,
         )
         for when in whens
     )
@@ -4642,7 +4706,7 @@ def _lower_samples(
                     )
                 case _:
                     branches.append(branch)
-        lowered.append(ir.When(tuple(branches)))
+        lowered.append(ir.When(tuple(branches), when.span))
     return tuple(lowered), tuple(added), tuple(seeded)
 
 
@@ -4894,7 +4958,11 @@ def _inline_sample_triggers(flat: FlatModel) -> FlatModel:
                     if isinstance(st, ir.Assign) and isinstance(st.target, ir.Ref)
                 )
                 continue
-            whens.append(ir.When(tuple(ir.WhenBranch(swap(b.condition), b.body) for b in branches)))
+            whens.append(
+                ir.When(
+                    tuple(ir.WhenBranch(swap(b.condition), b.body) for b in branches), when.span
+                )
+            )
     equations = tuple(
         replace(e, rhs=ir.BoolLiteral(value=False))
         if isinstance(e.lhs, ir.Ref) and e.lhs.name in triggers
@@ -4951,7 +5019,9 @@ def flatten(program: ir.Program, model: str) -> FlatModel:
     # `parameter Real t0(fixed = false); initial equation t0 = time;` (Blocks.Math.Mean): a
     # value fixed at the initial point. It lives in the workspace as a discrete variable that
     # nothing changes after the start, so the parameter vector stays what the user set.
-    targets = {e.lhs.name for e in flat.initial_equations if isinstance(e.lhs, ir.Ref)}
+    # A `fixed = false` parameter that an initial equation reads without being its left
+    # side (`SaturatingInductor.Ipar`) is demoted too: the initial equations are solved for it.
+    targets = {name for e in flat.initial_equations for name in (*names(e.lhs), *names(e.rhs))}
     demoted = {
         v.name
         for v in flat.variables

@@ -11,6 +11,7 @@ getting it wrong in three places is easier.
 
 from __future__ import annotations
 
+from dataclasses import fields, is_dataclass
 from typing import TYPE_CHECKING
 
 from modelica.ir import nodes as ir
@@ -19,7 +20,15 @@ from modelica.ir.derive import ONE, ZERO, DerivativeError, d_dx, div, neg, simpl
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
-__all__ = ["contains", "isolated", "names", "residual", "solve_for", "substitute"]
+__all__ = [
+    "contains",
+    "first_span",
+    "isolated",
+    "names",
+    "residual",
+    "solve_for",
+    "substitute",
+]
 
 MINUS_ONE = ir.RealLiteral(-1.0)
 """The slope of ``rest - name`` in ``name``. Exact, and the sign is the whole point."""
@@ -148,3 +157,25 @@ def solve_for(residual: ir.Expr, name: str) -> ir.Expr | None:
         return None
     intercept = simplify(substitute(residual, {name: ZERO}))
     return simplify(neg(div(intercept, slope)))
+
+
+def first_span(node: object) -> ir.Span | None:
+    """The first source position in ``node``: its own, or that of the first part that has one.
+
+    A statement or a ``when`` has no position of its own. The first name it reads has one,
+    and that is the line an error message points at. None when ``node`` came from Python.
+    """
+    span = getattr(node, "span", None)
+    if isinstance(span, ir.Span):
+        return span
+    if isinstance(node, tuple):
+        parts: tuple[object, ...] = node  # pyright: ignore[reportUnknownVariableType]
+    elif is_dataclass(node) and not isinstance(node, type):
+        parts = tuple(getattr(node, field.name) for field in fields(node))
+    else:
+        return None
+    for part in parts:
+        found = first_span(part)
+        if found is not None:
+            return found
+    return None

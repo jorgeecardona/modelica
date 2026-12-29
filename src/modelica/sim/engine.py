@@ -34,7 +34,7 @@ from modelica.sim.runner import (
     suffix,
     triggers,
 )
-from modelica.sim.solve import SimulationError
+from modelica.sim.solve import SimulationError, check_start
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -329,13 +329,21 @@ def _runs(  # noqa: PLR0913 - the knobs of `simulate`
     """
     program = vm.lower(system)
     loaded = load(program, path)
+
+    def started(
+        parameters: NDArray[np.float64] | None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        p, y, w = loaded.start(parameters, start)
+        check_start(system.name, program.layout.states, y, start)
+        return p, y, w
+
     try:
         if len(vectors) > 1:
             return _parallel(
                 system,
                 loaded,
                 program,
-                [loaded.start(parameters, start) for parameters in vectors],
+                [started(parameters) for parameters in vectors],
                 stop=stop,
                 times=times,
                 points=points,
@@ -349,7 +357,7 @@ def _runs(  # noqa: PLR0913 - the knobs of `simulate`
                 system,
                 loaded.engine.md_vm_run,
                 (loaded.handle,),
-                start=loaded.start(parameters, start),
+                start=started(parameters),
                 events=program.layout.events,
                 observed=program.layout.observed,
                 stop=stop,

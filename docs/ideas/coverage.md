@@ -43,6 +43,51 @@ text carries an `experiment` annotation, named by its path —
 
 ## The measurements, newest first
 
+### 2026-12-29, the electrical examples: Analog, Machines and PowerConverters
+
+99 of the 145 examples simulate. Before this change 83 did. Run it with:
+
+```bash
+uv run python scripts/reach.py --electrical --output reach-electrical.json
+```
+
+| package | simulate before | simulate now | of |
+| ------- | --------------: | -----------: | -: |
+| Analog | 40 | 42 | 55 |
+| Machines | 12 | 22 | 43 |
+| PowerConverters | 31 | 35 | 47 |
+| all three | 83 | 99 | 145 |
+
+Table: Examples that simulate on SciPy, 4 worker processes, 120 s for each stage.
+
+What changed: the initial equations are solved together with the model equations, and an
+equation of an algebraic loop is solved for an unknown only when its coefficient reads
+parameters alone. The second change lets a synchronous machine start at the angle 0.
+
+The same examples agree with the reference results as before: `scripts/agree.py --backend
+engine` gives 105 of 107 before and after, and no verdict changed.
+
+The 46 examples that do not simulate, by cause:
+
+| examples | cause | the message names |
+| -------: | ----- | ----------------- |
+| 26 | a construct that is not supported | the construct and `file.mo:line:column` |
+| 7 | no crossing is located at an event at t = 0 | the relations, no source line |
+| 7 | a stage takes more than 120 s | nothing: the measurement stops the stage |
+| 4 | a block of equations is singular at the start | the states with no finite value, no source line |
+| 1 | a linear block is singular during the run | "Singular matrix", no source line |
+| 1 | 102 events at one instant | the relation that fires, no source line |
+
+Table: The 46 examples that do not simulate. The 26 refusals are: a `size` of a value with no
+dimension (6), `delay` in an algebraic loop (4), a `when` condition that is not a relation (4), a
+`when` in an algorithm (3), an external function (2), an array shape that is not known (2), and
+6 causes with one example each.
+
+The count depends on the machine for the examples near the 120 s limit. A second run on a
+machine that was slowed down for heat gave 97: `Analog.Examples.ResonanceCircuits` (144 s
+alone) and `ChopperBuckBoost_DutyCycle` (76 s alone) passed the limit. Both take the same time
+without this change.
+
 ### 2026-12-29, agreement with the Standard Library reference results
 
 105 of the 107 compared examples agree with the reference results, on the engine and on SciPy.

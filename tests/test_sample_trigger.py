@@ -6,6 +6,7 @@ and ``when sampleTrigger``, which was refused: "a when-condition has to be a rel
 
 from __future__ import annotations
 
+import math
 import shutil
 from typing import Literal
 
@@ -94,22 +95,21 @@ def test_a_hold_started_by_initial_reads_the_model_equations(
 
 
 @pytest.mark.parametrize("backend", ["python", "engine"])
-def test_an_initial_value_read_from_an_algebraic_loop_is_refused_by_name(
+def test_an_initial_value_read_from_an_algebraic_loop_is_solved(
     backend: Literal["python", "engine"],
 ) -> None:
-    from modelica.sim.emit import EmitError  # noqa: PLC0415 - only this case needs it
-
+    """``u`` is solved with ``v`` in a Newton block, and the hold starts with that ``u``."""
     if backend == "engine":
         from modelica.sim import engine  # noqa: PLC0415 - only this case needs it
 
         if engine.installed() is None and shutil.which("rustc") is None:
             pytest.skip("no engine in this install and no rustc to build one")
-    source = (
-        HOLD.replace(
-            "u = if x > 0.5 then 2 * x else -7;", "u = x - v * v * v; v = u + sin(v);\n  Real v;"
-        )
-        .replace("  Real y;\nequation", "  Real y;\n  Real v;\nequation")
-        .replace("\n  Real v;\n  when", "\n  when")
-    )
-    with pytest.raises(EmitError, match="'u'"):
-        simulate(causalize(flatten(parse(source), "Hold")), stop=1.0, backend=backend)
+    source = HOLD.replace(
+        "u = if x > 0.5 then 2 * x else -7;", "u = x - v * v * v;\n  v = u + 0.5 * sin(v);"
+    ).replace("  Real y;\nequation", "  Real y;\n  Real v;\nequation")
+    result = simulate(causalize(flatten(parse(source), "Hold")), stop=1.0, backend=backend)
+    u, v = float(result["u"][0]), float(result["v"][0])
+    # x(0) = 1: the loop holds at the start, and the hold has its `u`.
+    assert u == pytest.approx(1.0 - v**3, abs=1e-9)
+    assert v == pytest.approx(u + 0.5 * math.sin(v), abs=1e-9)
+    assert float(result["ySample"][0]) == pytest.approx(u, abs=1e-9)

@@ -48,12 +48,14 @@ def _simultaneous(stem: str) -> list[Block]:
 
 @pytest.mark.parametrize(
     ("stem", "size", "iterated"),
-    [("AtwoodPendulum", 4, 2), ("Pendulum", 3, 1), ("TwoInertias", 3, 1)],
+    [("AtwoodPendulum", 4, 3), ("Pendulum", 3, 1), ("TwoInertias", 3, 1)],
 )
 def test_how_far_each_corpus_block_tears(stem: str, size: int, iterated: int) -> None:
     """The numbers the issue asked for, and `AtwoodPendulum` is the one it named.
 
-    Its 4x4 is the largest block in the corpus, and it comes down to two guesses.
+    Its 4x4 is the largest block in the corpus. It comes down to three guesses: an equation
+    is solved for an unknown only when the coefficient there reads parameters alone, and the
+    fourth unknown has a coefficient that reads a state.
     """
     for block in _simultaneous(stem):
         assert len(block) == size

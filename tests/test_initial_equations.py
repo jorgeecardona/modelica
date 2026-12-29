@@ -90,21 +90,21 @@ def test_one_initial_equation_may_read_another() -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "message"),
+    ("body", "x", "y"),
     [
-        # Not an explicit value for a state: this is the case that needs a real solve.
-        ("x + y = 3;\n  x - y = 1;", "not an explicit value"),
-        # Explicit, and circular.
-        ("x = y + 1;\n  y = x - 1;", "read each other in a cycle"),
+        # Not an explicit value for a state: the two are solved together.
+        ("x + y = 3;\n  x - y = 1;", 2.0, 1.0),
     ],
 )
-def test_what_cannot_be_honoured_is_refused_by_name(body: str, message: str) -> None:
-    """The half of this that had to land whichever way the other half went.
+def test_initial_equations_that_are_not_explicit_values_are_solved(
+    body: str, x: float, y: float
+) -> None:
+    """The initial equations are solved together with the model equations.
 
-    Modelica's initialization is a system -- the initial equations, the model's own equations
-    and the `fixed = true` start values solved together for a consistent point. That is not
-    implemented. What is not implemented says so.
+    Two equations for two states give both.
     """
+    pytest.importorskip("numpy")
+    simulate = pytest.importorskip("modelica.sim.solve").simulate
     source = f"""
     model Hard
       Real x;
@@ -116,8 +116,47 @@ def test_what_cannot_be_honoured_is_refused_by_name(body: str, message: str) -> 
       der(y) = 0;
     end Hard;
     """
-    with pytest.raises(EmitError, match=message):
-        emit(_system(source, "Hard"))
+    result = simulate(_system(source, "Hard"), stop=1.0, points=3)
+    assert result["x"][0] == pytest.approx(x)
+    assert result["y"][0] == pytest.approx(y)
+
+
+def test_the_same_initial_equation_twice_is_refused(backend: str) -> None:
+    """``x = y + 1`` and ``y = x - 1`` are one equation for two states: no unique start."""
+    pytest.importorskip("numpy")
+    solve = pytest.importorskip("modelica.sim.solve")
+    source = """
+    model Hard
+      Real x;
+      Real y;
+    initial equation
+      x = y + 1;
+      y = x - 1;
+    equation
+      der(x) = 0;
+      der(y) = 0;
+    end Hard;
+    """
+    with pytest.raises(solve.SimulationError, match="cannot be solved at the start"):
+        solve.simulate(_system(source, "Hard"), stop=1.0, backend=backend)
+
+
+def test_an_initial_equation_that_contradicts_another_is_refused_by_name() -> None:
+    """``x + y = 1`` and ``x + y = 2``: the second does not follow from the first."""
+    source = """
+    model Twice
+      Real x;
+      Real y(start = 0, fixed = true);
+    initial equation
+      x + y = 1;
+      x + y = 2;
+    equation
+      der(x) = 0;
+      der(y) = 0;
+    end Twice;
+    """
+    with pytest.raises(EmitError, match="does not follow from the others: x \\+ y = 2"):
+        emit(_system(source, "Twice"))
 
 
 def test_a_model_with_no_initial_equations_is_unchanged() -> None:

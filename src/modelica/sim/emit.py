@@ -78,9 +78,17 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
 from modelica.ir import nodes as ir
-from modelica.ir.derive import ONE, ZERO, d_dx, mul, simplify, sub
+from modelica.ir.causalize import CausalizationError, start_blocks
+from modelica.ir.derive import ONE, ZERO, DerivativeError, d_dx, mul, simplify, sub
 from modelica.ir.evaluate import EvaluationError, evaluate
-from modelica.ir.rewrite import contains, names, residual, solve_for, substitute
+from modelica.ir.rewrite import (
+    contains,
+    first_span,
+    names,
+    residual,
+    solve_for,
+    substitute,
+)
 from modelica.ir.share import share, substituted
 from modelica.lang.unparse import unparse_expr
 from modelica.sim.dialect import (
@@ -318,7 +326,11 @@ def _call(node: ir.Call, symbols: Mapping[str, str], dialect: Dialect) -> str:
     ):
         name = name.rsplit(".", 1)[-1]
     if name not in dialect.functions:
-        raise EmitError(f"no translation for the function {node.name!r} in {dialect.name}")
+        where = first_span(node)
+        raise EmitError(
+            f"no translation for the function {node.name!r} in {dialect.name}"
+            + (f" at {where}" if where is not None else "")
+        )
     arguments = ", ".join(emit_expr(a, symbols, dialect=dialect) for a in node.args)
     return f"{dialect.functions[name]}({arguments})"
 
@@ -331,7 +343,8 @@ def _render(  # noqa: C901, PLR0911, PLR0912 - one case per node type, two of th
             try:
                 return symbols[node.name]
             except KeyError:
-                raise EmitError(f"nothing computes {node.name!r}") from None
+                where = f" at {node.span}" if node.span is not None else ""
+                raise EmitError(f"nothing computes {node.name!r}{where}") from None
         case ir.RealLiteral(value=value):
             return _real(value)
         case ir.IntLiteral(value=value):
@@ -537,11 +550,24 @@ def _better(destination: Mode, origin: Mode) -> ir.Expr:
 
 
 def block_jacobian(block: Block) -> list[list[ir.Expr]]:
-    """``d residual / d unknown``, one row per equation."""
-    return [
-        [simplify(d_dx(residual(equation), unknown)) for unknown in block.unknowns]
-        for equation in block.equations
-    ]
+    """``d residual / d unknown``, one row per equation.
+
+    Raises:
+        EmitError: An equation has a function with no derivative rule (``delay``). The
+            message has the equation and its source position.
+    """
+    rows: list[list[ir.Expr]] = []
+    for equation in block.equations:
+        try:
+            rows.append([simplify(d_dx(residual(equation), unknown)) for unknown in block.unknowns])
+        except DerivativeError as error:
+            where = f" at {equation.span}" if equation.span is not None else ""
+            raise EmitError(
+                f"the equation `{unparse_expr(equation.lhs)} = {unparse_expr(equation.rhs)}`"
+                f"{where} is solved with other equations, and it cannot be differentiated:"
+                f" {error}"
+            ) from error
+    return rows
 
 
 def iterated(block: Block) -> bool:
@@ -601,6 +627,15 @@ def _indicator(condition: ir.Expr) -> ir.Expr:
             raise EmitError(
                 f"a when-condition has to be a relation, not {unparse_expr(condition)!r}"
             )
+
+
+def _when_indicator(when: ir.When, branch: ir.WhenBranch) -> ir.Expr:
+    """`_indicator` of a ``when`` branch; a refusal has the source position of the ``when``."""
+    try:
+        return _indicator(branch.condition)
+    except EmitError as error:
+        where = when.span or first_span(branch)
+        raise EmitError(f"{error}" + (f" at {where}" if where is not None else "")) from None
 
 
 def is_terminate(statement: ir.Statement) -> bool:
@@ -710,6 +745,13 @@ def _remembered(system: System) -> tuple[str, ...]:
         for equation in system.initial_equations
         if isinstance(equation.lhs, ir.Ref)
     } & {v.name for v in system.variables if v.variability == "discrete"}
+    # A `fixed = false` parameter that an initial equation reads without being its left side
+    # (`SaturatingInductor.Ipar`): the initial equations are solved for it.
+    found |= {
+        name
+        for equation in system.initial_equations
+        for name in (*names(equation.lhs), *names(equation.rhs))
+    } & {v.name for v in system.variables if v.variability == "discrete" and v.fixed is False}
     return tuple(name for name in (v.name for v in system.variables) if name in found)
 
 
@@ -882,6 +924,29 @@ def _latched(node: ir.Expr, held: Mapping[ir.Expr, ir.Expr]) -> ir.Expr:  # noqa
 # --------------------------------------------------------------------------------------
 
 
+def _pre_as_start(node: ir.Expr, system: System) -> ir.Expr:  # noqa: PLR0911 - one case per node type
+    """``node`` with each ``pre(x)`` as the start value of ``x``, its value before the start."""
+    match node:
+        case ir.Call(name="pre", args=(ir.Ref() as ref,)):
+            if ref.name in system:
+                return system[ref.name].start or ir.RealLiteral(0.0)
+            return ir.RealLiteral(0.0)
+        case ir.Binary(op=op, lhs=lhs, rhs=rhs):
+            return ir.Binary(op, _pre_as_start(lhs, system), _pre_as_start(rhs, system))
+        case ir.Unary(op=op, operand=operand):
+            return ir.Unary(op, _pre_as_start(operand, system))
+        case ir.Call(name=name, args=args):
+            return ir.Call(name, tuple(_pre_as_start(a, system) for a in args))
+        case ir.IfExpr(condition=condition, then=then, otherwise=otherwise):
+            return ir.IfExpr(
+                _pre_as_start(condition, system),
+                _pre_as_start(then, system),
+                _pre_as_start(otherwise, system),
+            )
+        case _:
+            return node
+
+
 @dataclass(frozen=True)
 class Code:
     """Generated source, plus the layout of every array it expects."""
@@ -1037,6 +1102,9 @@ class Emitter:
 
     literals: dict[str, ir.Expr] = field(default_factory=dict[str, "ir.Expr"])
     """Each parameter's value as a literal node, when :attr:`fold` is set. Empty otherwise."""
+
+    started: tuple[tuple[Block, ...], list[tuple[str, ir.Expr]]] | None = None
+    """What `start` found, kept so that it is computed once."""
 
     def __post_init__(self) -> None:
         self.observed = (
@@ -1852,8 +1920,10 @@ class Emitter:
                 # `pre(entryTime) = 0` (Blocks.Logical.Timer): the value a discrete variable
                 # holds before the first event, which is the value it starts with here.
                 case ir.Equal(lhs=ir.Call(name="pre", args=(ir.Ref() as target,)), rhs=value) if (
-                    target.name in self.remembered
+                    target.name in self.remembered or target.name in self.pre_reads
                 ):
+                    # `pre(andCondition.y) = pre_u_start` (the thyristor bridges): `y` is
+                    # computed by an equation, and `pre(y)` is read from its workspace slot.
                     pending.append((target.name, value))
                 case ir.Equal(lhs=ir.Ref() as target, rhs=value) if target.name in states:
                     pending.append((target.name, value))
@@ -1861,7 +1931,10 @@ class Emitter:
                     pending.append((target.name, value))
                 case _:
                     implicit.append(equation)
-        pending = self._at_start(pending, states, implicit)
+        return self._ordered(self._at_start(pending, states, implicit))
+
+    def _ordered(self, pending: list[tuple[str, ir.Expr]]) -> list[tuple[str, ir.Expr]]:
+        """The initial values, each after the ones it reads. A cycle is refused."""
         ordered: list[tuple[str, ir.Expr]] = []
         placed: set[str] = set()
         # Only another initial equation's target is waited for; a state with no initial
@@ -1883,6 +1956,83 @@ class Emitter:
             placed.update(name for name, _ in ready)
             pending = [pair for pair in pending if pair[0] not in placed]
         return ordered
+
+    def start(self) -> tuple[tuple[Block, ...], list[tuple[str, ir.Expr]]]:
+        """The blocks that solve the initial equations, then the explicit values after them.
+
+        `conditions` is tried first, and the blocks are then empty. When it refuses, the
+        initial equations are solved together with the model equations
+        (`modelica.ir.causalize.start_blocks`): an induction machine writes ``is = zeros(3)``
+        on currents that the model equations solve in one block. The explicit values that
+        are left are the ones of discrete variables.
+
+        Raises:
+            EmitError: An initial equation has no unknown left and does not follow from the
+                others, or a block of the initial equations cannot be solved.
+        """
+        if self.started is None:
+            try:
+                self.started = ((), self.conditions())
+            except EmitError:
+                self.started = self._solved_start()
+        return self.started
+
+    def _solved_start(self) -> tuple[tuple[Block, ...], list[tuple[str, ir.Expr]]]:
+        system = self.system
+        states = set(system.states)
+        held = (set(self.remembered) - states) | set(self.pre_reads)
+        discrete: list[tuple[str, ir.Expr]] = []
+        required: list[ir.Equal] = []
+        for equation in system.initial_equations:
+            match equation:
+                case ir.Equal(lhs=ir.Call(name="pre", args=(ir.Ref() as target,)), rhs=value) if (
+                    target.name in held
+                ):
+                    discrete.append((target.name, _pre_as_start(value, system)))
+                case ir.Equal(lhs=ir.Ref() as target, rhs=value) if (
+                    target.name in self.remembered and target.name not in states
+                ):
+                    discrete.append((target.name, _pre_as_start(value, system)))
+                case _:
+                    required.append(
+                        ir.Equal(
+                            _pre_as_start(equation.lhs, system),
+                            _pre_as_start(equation.rhs, system),
+                            equation.span,
+                        )
+                    )
+        set_later = {name for name, _ in discrete}
+        read = {name for e in required for name in (*names(e.lhs), *names(e.rhs))}
+        free = {
+            v.name
+            for v in system.variables
+            if v.variability == "discrete"
+            and v.fixed is False
+            and v.name in read
+            and v.name not in set_later
+        }
+        optional = [
+            ir.Equal(ir.Ref((v.name,)), v.start if v.start is not None else ir.RealLiteral(0.0))
+            for v in system.variables
+            if v.fixed
+            and v.name not in states
+            and v.variability == "continuous"
+            and v.base_type == "Real"
+        ]
+        after = {name for _, value in discrete for name in names(value)}
+        try:
+            blocks, left_over = start_blocks(system, required, optional, free, after)
+        except CausalizationError as error:
+            raise EmitError(f"the initial equations cannot be solved: {error}") from error
+        if left_over:
+            equation = left_over[0]
+            where = f" at {equation.span}" if equation.span is not None else ""
+            raise EmitError(
+                f"{system.name}: the initial equations are more than the unknowns at the"
+                f" start, and this one does not follow from the others:"
+                f" {unparse_expr(equation.lhs)} = {unparse_expr(equation.rhs)}{where}"
+            )
+        return blocks, self._ordered(discrete)
 
     def _at_start(  # noqa: C901 - the rewrite is one case per node type
         self,
@@ -2030,7 +2180,25 @@ class Emitter:
             for name in self.observed
         )
         slots = {name: slot for slot, name in enumerate(self.system.states)}
-        conditions = self.conditions()
+        blocks, conditions = self.start()
+        if blocks:
+            body.extend(f"{self.symbols[name]} = y[{slot}]" for name, slot in slots.items())
+            body.extend(
+                f"{self.symbols[name]} = w[{self.slots[name]}]"
+                for name in self.remembered
+                if name not in slots
+            )
+            # Relations are read live, as in the values below.
+            held, self.held = self.held, {}
+            try:
+                for block in blocks:
+                    body.extend(self.solve(block))
+            finally:
+                self.held = held
+            for name in (name for block in blocks for name in block.solved):
+                if name in slots:
+                    body.append(f"y[{slots[name]}] = {self.symbols[name]}")
+                body.append(f"w[{self.slots[name]}] = {self.symbols[name]}")
         set_here = {name for name, _ in conditions}
         # A state no initial equation sets holds its start value, and another initial
         # equation may read it (`when initial() then held = x`).
@@ -2137,7 +2305,7 @@ class Emitter:
         """Every crossing to watch: ``when`` branches, then relations, then the switches."""
         branches = [
             _Event(
-                indicator=_indicator(branch.condition),
+                indicator=_when_indicator(when, branch),
                 trigger=Trigger(
                     unparse_expr(_named_back(branch.condition, self.system.aliases)),
                     1.0,

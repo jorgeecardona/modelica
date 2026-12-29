@@ -9,15 +9,21 @@ examples blocked first, which is the order to fix them in.
     uv run python scripts/reach.py              # every example, 4 worker processes
     uv run python scripts/reach.py --limit 20   # a quick sample
     uv run python scripts/reach.py --workers 1  # on a box short of memory
+    uv run python scripts/reach.py --electrical --output reach-electrical.json
+
+``--electrical`` measures only Analog, Machines and PowerConverters of
+``Modelica.Electrical`` (145 examples). It also prints how many of the examples that do not
+simulate have a message with a source position (``file.mo:line:column``).
 
 The MSL is the cached 4.1.0 tree that ``scripts/coverage.py`` downloads. Output:
-``reach.json`` beside this script's repository root.
+``reach.json`` beside this script's repository root, or the file ``--output`` names.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from collections import Counter
@@ -39,6 +45,12 @@ from coverage import (
 REPO = Path(__file__).resolve().parent.parent
 OUTPUT = REPO / "reach.json"
 WORKERS = 4
+#: The three packages of need MO-4.
+ELECTRICAL = tuple(
+    f"Modelica.Electrical.{package}." for package in ("Analog", "Machines", "PowerConverters")
+)
+#: A source position in a message: ``Lines.mo:22:3``.
+POSITION = re.compile(r"\.mo:\d+:\d+")
 
 
 @dataclass
@@ -90,12 +102,22 @@ def measure(qualified: str, stop: float, tolerance: float) -> Row:
 
 
 def main() -> None:
-    """Measure, write ``reach.json``, print the stage counts and the blockers."""
+    """Measure, write the rows, print the stage counts and the blockers."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, help="measure only the first N examples")
     parser.add_argument("--workers", type=int, default=WORKERS, help="worker processes")
+    parser.add_argument(
+        "--electrical",
+        action="store_true",
+        help="only Analog, Machines and PowerConverters of Modelica.Electrical",
+    )
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="where the rows are written")
     args = parser.parse_args()
-    examples = enumerate_examples(CACHE)[: args.limit]
+    examples = [
+        example
+        for example in enumerate_examples(CACHE)
+        if not args.electrical or example.qualified.startswith(ELECTRICAL)
+    ][: args.limit]
     if not examples:
         sys.exit(
             f"no examples under {CACHE}: run scripts/coverage.py first, it downloads the library"
@@ -109,7 +131,7 @@ def main() -> None:
                 [e.tolerance for e in examples],
             )
         )
-    OUTPUT.write_text(json.dumps([asdict(r) for r in rows], indent=1))
+    args.output.write_text(json.dumps([asdict(r) for r in rows], indent=1))
     stages = Counter(r.stage or "none" for r in rows)
     print(f"{len(rows)} examples")
     for stage in ("none", "load", "flatten", "causalize", "simulate"):
@@ -118,7 +140,10 @@ def main() -> None:
     if loads:
         print(f"  median load {loads[len(loads) // 2]:.2f} s")
     print(f"  backends {dict(Counter(r.backend for r in rows if r.backend))}")
-    blockers = Counter(normalise(r.error.split("; read because")[0]) for r in rows if r.error)
+    stopped = [r for r in rows if r.error]
+    located = sum(1 for r in stopped if POSITION.search(r.error))
+    print(f"  {len(stopped)} do not simulate; {located} of them name a source position")
+    blockers = Counter(normalise(r.error.split("; read because")[0]) for r in stopped)
     print("blockers, most examples first:")
     for reason, count in blockers.most_common(15):
         print(f"  {count:4d}  {reason[:110]}")

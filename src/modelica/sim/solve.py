@@ -116,6 +116,27 @@ class SimulationError(Exception):
     """The integration did not reach the end, and why."""
 
 
+def check_start(name: str, states: Sequence[str], y: NDArray[np.float64], t: float) -> None:
+    """Refuse a start where a state is not a finite number.
+
+    The initial equations and the model equations are solved at the start time. A block
+    that is singular there leaves NaN or infinity in a state, and no step can start from it.
+
+    Raises:
+        SimulationError: Names the states that are not finite, five at most.
+    """
+    bad = [
+        state for state, value in zip(states, y.tolist(), strict=True) if not math.isfinite(value)
+    ]
+    if bad:
+        listed = ", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")  # noqa: PLR2004
+        message = (
+            f"{name}: the equations cannot be solved at the start, t = {t:g}: a block of"
+            f" equations is singular there, and these states have no finite value: {listed}"
+        )
+        raise SimulationError(message)
+
+
 class EngineFallbackWarning(RuntimeWarning):
     """``backend="auto"`` ran on SciPy because the installed engine cannot run this model."""
 
@@ -228,7 +249,16 @@ def simulate(  # noqa: PLR0913 - a solver has knobs
     # compile it, or to hold it. A caller who *does* want it builds the kernel itself.
     kernel = model if isinstance(model, Kernel) else build(model, observed_jacobian=False)
     grid = _grid(start, stop, times, points)
-    p, y, w = kernel.start(start, parameters)
+    try:
+        p, y, w = kernel.start(start, parameters)
+    except (np.linalg.LinAlgError, ArithmeticError) as error:
+        # A block of the model, or of the initial equations, with no unique solution.
+        message = (
+            f"{kernel.name}: the equations cannot be solved at the start, t = {start:g}:"
+            f" a block of equations is singular there ({error})"
+        )
+        raise SimulationError(message) from error
+    check_start(kernel.name, kernel.code.states, y, start)
     plan = _Run(kernel, p, w, tolerance, absolute if absolute is not None else tolerance, method)
     plan.max_step = (stop - start) / 100.0
     if grid is not None and len(grid) > 1:

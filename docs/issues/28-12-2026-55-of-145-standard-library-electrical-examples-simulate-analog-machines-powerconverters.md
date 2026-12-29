@@ -29,5 +29,21 @@ a when-condition that is not a relation (4), an algorithm section with `when` or
 Causes with 1 or 2 examples are not listed. The measurement of the three packages alone is not in
 `scripts/reach.py`: it measures all 430 examples.
 
+Measured again 2026-12-29, after the initial equations are solved with the model equations:
+Analog 42 of 55, Machines 22 of 43, PowerConverters 35 of 47, 99 of 145 in all (83 on the same
+machine before the change). `scripts/reach.py --electrical` measures the three packages alone.
+Of the 46 that do not simulate, 26 are refused with the construct and `file.mo:line:column`:
+a `size` of a value with no dimension (6, the `TransferFunction` issue), `delay` in an algebraic
+loop (4), a `when` condition that is not a relation such as `edge(off)` (4), a `when` in an
+algorithm (3), an external function (2), an array shape that is not known (2), 6 causes with one
+example each.
+
+The other 20 stop in the solver, and their messages name no source line: no crossing is located
+at an event at t = 0 (7), a stage takes more than 120 s on SciPy (7), a block of equations is
+singular at the start (4: `SMEE_DOL`, `DemonstrateLightning`, `HeatingNPN_NORGate`,
+`HeatingPNP_NORGate`), a linear block is singular during the run (1: `SMPM_NoLoad`, a raw
+"Singular matrix"), 102 events at one instant (1). These are not unsupported constructs, so
+there is no line to name. They are what is open for MO-4.
+
 ## Done
 The reach measurement is run again. Each refusal in the three packages names the construct and its source line. The simulate count goes up with each fix. Split this issue by refusal cause after the new measurement.

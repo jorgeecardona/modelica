@@ -534,6 +534,8 @@ class WhenBranch:
 @dataclass(frozen=True, slots=True)
 class When:
     branches: tuple[WhenBranch, ...]
+    span: Span | None = field(default=None, compare=False, repr=False)
+    """Where the ``when`` was written. Flattening sets it, for the message of a refusal."""
 
 
 @dataclass(frozen=True, slots=True)

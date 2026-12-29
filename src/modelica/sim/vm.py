@@ -28,7 +28,7 @@ import numpy as np
 from modelica.ir import nodes as ir
 from modelica.ir.derive import simplify
 from modelica.ir.flat import at_cell, element, index_at, indices_at
-from modelica.ir.rewrite import names, residual, substitute
+from modelica.ir.rewrite import first_span, names, residual, substitute
 from modelica.sim.emit import (
     BISECTIONS,
     CYCLE,
@@ -465,7 +465,10 @@ class _Lowering:
             return self.emit(scope, Op.CALL1, args[0], 0, _UNARY_CALLS[name])
         if name in _BINARY_CALLS and len(args) == 2:  # noqa: PLR2004 - two arguments
             return self.emit(scope, Op.CALL2, args[0], args[1], _BINARY_CALLS[name])
-        message = f"no translation for the function {node.name!r} in the tape"
+        where = first_span(node)
+        message = f"no translation for the function {node.name!r} in the tape" + (
+            f" at {where}" if where is not None else ""
+        )
         raise EmitError(message)
 
     def emit(self, scope: _Scope, op: Op, a: int, b: int = 0, c: int = 0) -> int:
@@ -880,8 +883,8 @@ class _Lowering:
         def start(scope: _Scope, name: str) -> int:
             return self.expr(scope, system[name].start or ir.RealLiteral(0.0))
 
-        def body(scope: _Scope) -> None:  # noqa: C901 - one store per kind of start value
-            conditions = emitter.conditions()
+        def body(scope: _Scope) -> None:  # noqa: C901, PLR0912 - one store per kind of start value
+            blocks, conditions = emitter.start()
             # A state an initial equation sets is stored there; its start value would be
             # stored first and overwritten, one dead store per cell of a loop.
             set_later = {name for name, _ in conditions}
@@ -896,11 +899,29 @@ class _Lowering:
                         Instr(Op.STORE_W, 0, emitter.slots[name], self.observed_start(scope, name))
                     )
             states = {name: slot for slot, name in enumerate(system.states)}
+            if blocks:
+                # `Emitter.initial`: the initial equations solved with the model equations.
+                for name in states:
+                    scope.names[name] = start(scope, name)
+                for name in emitter.remembered:
+                    if name not in states:
+                        scope.names[name] = self.emit(scope, Op.LOAD_W, emitter.slots[name])
+                held, emitter.held = emitter.held, {}
+                try:
+                    for block in blocks:
+                        self.solve(scope, block)
+                finally:
+                    emitter.held = held
+                for name in (name for block in blocks for name in block.solved):
+                    source = self.ref(scope, name)
+                    if name in states:
+                        scope.code.append(Instr(Op.STORE_OUT, 0, states[name], source))
+                    scope.code.append(Instr(Op.STORE_W, 0, emitter.slots[name], source))
             # A state no initial equation sets holds its start value, which another initial
             # equation may read (`when initial() then held = x`), as `Emitter.initial`.
             read = {n for _, value in conditions for n in names(value)}
             for name in states:
-                if name not in set_later and name in read:
+                if name not in set_later and name in read and name not in scope.names:
                     scope.names[name] = start(scope, name)
             for name, value in conditions:
                 # Relations read live, as `Emitter.initial`: no latch is set yet.

@@ -38,6 +38,8 @@ needs:
     sources:
       - {kind: secondary, date: 2026-11-15, who: reach measurement,
          locator: "reach.json: Analog 30/55, Machines 7/43, PowerConverters 18/47 simulate"}
+    proofs:
+      - "test:tests/test_electrical_examples.py::test_an_example_simulates_or_its_refusal_names_the_construct_and_the_line"
 
   - id: MO-5
     text: >

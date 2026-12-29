@@ -6,6 +6,33 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- 99 of the 145 Modelica Standard Library examples of Analog, Machines and PowerConverters
+  simulate (83 before): Analog 42 of 55, Machines 22 of 43, PowerConverters 35 of 47. Of the
+  46 others, 26 are refused with the construct and its source line. `docs/ideas/coverage.md` has
+  what stops the other 20.
+- Initial equations that are not an explicit value for one state are solved together with the
+  model equations at the start. An induction machine with `is = zeros(3)` simulates. Before, it
+  stopped with "solving that at the start is not implemented".
+- An initial equation that follows from the others is accepted: three zero currents for the two
+  states of a star. One that does not follow is refused with the equation and its source line.
+- An initial equation can read `der(v)` of a variable that is not a state (`der(idq_sr) = zeros(2)`),
+  set `pre(b)` of a Boolean that an equation computes, and determine a `fixed = false`
+  parameter that is not its left side.
+- A model with a start where an equation has a coefficient of zero simulates: an equation of an
+  algebraic loop is solved for an unknown only when its coefficient reads parameters alone.
+  Before, a synchronous machine that starts at the angle 0 divided by `sin(0)`.
+- An array of signal connectors bound to an array that is declared after it is read element by
+  element (`RealOutput i[2] = -spacePhasor_r.i_`), and so is a modification such as
+  `R[N + 1](R = rm)`.
+- A refusal names the source line (`file.mo:line:column`) in these cases too: a `when` or a
+  `return` in an algorithm, an external function, a function output that is never assigned, a
+  `when` condition that is not a relation, a function with no derivative rule (`delay`,
+  `semiLinear`), a variable that no equation determines.
+- A start where a block of equations is singular is refused with "the equations cannot be solved
+  at the start" and the states that have no finite value. Before, the message was "Singular
+  matrix" or "array must not contain infs or NaNs".
+- `scripts/reach.py --electrical` measures the 145 examples of Analog, Machines and
+  PowerConverters alone, and prints how many refusals name a source position.
 - `scripts/agree.py` compares the simulating Modelica Standard Library examples with the
   published reference results: 105 of 107 agree within 0.002 of the signal's range, on the engine
   and on SciPy. `--backend` picks which one runs.

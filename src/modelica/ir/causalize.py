@@ -50,16 +50,24 @@ from modelica.ir.derive import (
     simplify,
 )
 from modelica.ir.flat import FlatVariable
-from modelica.ir.rewrite import contains, isolated, names, residual, solve_for, substitute
+from modelica.ir.rewrite import (
+    contains,
+    first_span,
+    isolated,
+    names,
+    residual,
+    solve_for,
+    substitute,
+)
 from modelica.ir.system import ArrayBlock, Block, Mode, System
 from modelica.lang.unparse import unparse_equation
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 
     from modelica.ir.flat import FlatModel
 
-__all__ = ["CausalizationError", "causalize"]
+__all__ = ["CausalizationError", "causalize", "start_blocks"]
 
 # How many times index reduction may differentiate before we call it a runaway. Real
 # models need a handful; anything past this is a bug in the model or in this file.
@@ -148,6 +156,8 @@ class _Work:
     # of `variables` moves through `declare`/`forget`, so keeping the set here cannot fall behind.
     _constants: set[str] = field(default_factory=set[str])
     _constants_frozen: frozenset[str] | None = field(default=None)
+    # `still()`, dropped when a constant or a discrete variable is declared or forgotten.
+    _still: frozenset[str] | None = field(default=None)
     # `incidence` by equation object, with the equation kept so its id stays its own. Cleared
     # whenever a variable is declared or forgotten, since that changes what is unknown.
     _incidence: dict[int, tuple[ir.Equal, list[str]]] = field(
@@ -162,6 +172,13 @@ class _Work:
 
     def declare(self, variable: FlatVariable) -> None:
         self._incidence.clear()
+        if (
+            self._still is None
+            or variable.is_constant
+            or variable.variability == "discrete"
+            or variable.name in self._still
+        ):
+            self._still = None
         self.variables[variable.name] = variable
         self.order[variable.name] = self.counter
         self.counter += 1
@@ -175,6 +192,8 @@ class _Work:
 
     def forget(self, name: str) -> None:
         self._incidence.clear()
+        if self._still is not None and name in self._still:
+            self._still = None
         self.variables.pop(name, None)
         self.order.pop(name, None)
         if name in self._constants:
@@ -198,6 +217,18 @@ class _Work:
         if self._constants_frozen is None:
             self._constants_frozen = frozenset(self._constants)
         return self._constants_frozen
+
+    def still(self) -> frozenset[str]:
+        """The names with a time derivative of zero: the constants and the discrete variables.
+
+        A discrete variable changes only at an event. A ``fixed = false`` parameter that an
+        initial equation determines is one (`DemonstrateLightning`: ``tau1``).
+        """
+        if self._still is None:
+            self._still = self.constants() | {
+                name for name, v in self.variables.items() if v.variability == "discrete"
+            }
+        return self._still
 
     def incidence(self, index: int) -> list[str]:
         """The unknowns equation ``index`` reads, in first-seen order. A new list each call."""
@@ -553,11 +584,14 @@ def _differentiate(work: _Work, index: int) -> int:
     if existing is not None:
         return existing
     equation = work.equations[index]
-    constants = work.constants()
+    constants = work.still()
     try:
         derived = ir.Equal(d_dt(equation.lhs, constants), d_dt(equation.rhs, constants))
     except DerivativeError as error:
-        raise CausalizationError(f"{work.name}: cannot differentiate {equation!r}") from error
+        raise CausalizationError(
+            f"{work.name}: the equation `{_show(equation)}`{_where(equation)} cannot be"
+            f" differentiated: {error}"
+        ) from error
     work.equations.append(_named(ir.Equal(simplify(derived.lhs), simplify(derived.rhs)), work))
     position = len(work.equations) - 1
     work.differentiated[index] = position
@@ -604,6 +638,12 @@ def _show(equation: ir.Equal) -> str:
     return " ".join(line.strip() for line in unparse_equation(equation)).rstrip(";")
 
 
+def _where(equation: ir.Equal) -> str:
+    """`` at Motor.mo:12:5`` for an equation read from a file, and nothing for one from Python."""
+    span = equation.span or first_span(equation)
+    return f" at {span}" if span is not None else ""
+
+
 def _reduce_index(work: _Work) -> None:
     """Differentiate equations until every one of them can be assigned a top-order variable."""
     assign: dict[str, int] = {}
@@ -617,7 +657,8 @@ def _reduce_index(work: _Work) -> None:
                 # the same condition the budget guards against, caught here before a derivative
                 # of a derivative doubles a large expression into an unusable one.
                 raise CausalizationError(
-                    f"{work.name}: no way to solve equation `{_show(work.equations[start])}` -- "
+                    f"{work.name}: no way to solve equation `{_show(work.equations[start])}`"
+                    f"{_where(work.equations[start])} -- "
                     f"differentiating it more than {_MAX_DEPTH} times never left it a variable to "
                     "compute. The model is over-determined (an extra or duplicate equation) or "
                     "structurally singular; check that the number of equations matches the number "
@@ -637,7 +678,8 @@ def _reduce_index(work: _Work) -> None:
                 # Naming that equation -- as the under-determined case names its variable -- points
                 # at what to remove, rather than reporting a failed algorithm.
                 raise CausalizationError(
-                    f"{work.name}: no way to solve equation `{_show(work.equations[start])}` -- "
+                    f"{work.name}: no way to solve equation `{_show(work.equations[start])}`"
+                    f"{_where(work.equations[start])} -- "
                     f"differentiating it {_BUDGET} times never left it a variable to compute. "
                     "The model is over-determined (an extra or duplicate equation) or structurally "
                     "singular; check that the number of equations matches the number of unknowns."
@@ -775,7 +817,7 @@ class _Matching:
             if not self.augment(index, set()):
                 raise CausalizationError(
                     f"{self.work.name}: no unknown left for equation "
-                    f"`{_show(self.work.equations[index])}`"
+                    f"`{_show(self.work.equations[index])}`{_where(self.work.equations[index])}"
                 )
         return self.matched
 
@@ -859,7 +901,9 @@ def _is_relation(node: ir.Expr) -> bool:
             return False
 
 
-def _tear(unknowns: tuple[str, ...], equations: tuple[ir.Equal, ...]) -> Block:
+def _tear(  # noqa: C901 - one greedy loop, and the rule for each assignment in it
+    unknowns: tuple[str, ...], equations: tuple[ir.Equal, ...], constants: frozenset[str]
+) -> Block:
     """Split a simultaneous block into the part a solver iterates on and the part that follows.
 
     A block of *n* equations is not usually *n*-dimensional in any real sense. Most of its
@@ -879,6 +923,12 @@ def _tear(unknowns: tuple[str, ...], equations: tuple[ir.Equal, ...]) -> Block:
     without touching anything downstream: the block that comes out is an ordinary block over
     the torn unknowns, so `emit` solves it with the machinery it already has, and only the
     recovery of the substituted variables is new.
+
+    An equation becomes an assignment only when the coefficient of its unknown reads
+    ``constants`` (the parameters) and no other name, and is not the number zero. A
+    coefficient that reads a variable (``sin(gamma)``, zero where ``gamma`` is 0) can be
+    zero at some time of the run, and the assignment would divide by it: the synchronous
+    machines of the Standard Library start at such an angle.
     """
     residuals = {index: residual(equation) for index, equation in enumerate(equations)}
     unused = set(residuals)
@@ -894,6 +944,14 @@ def _tear(unknowns: tuple[str, ...], equations: tuple[ir.Equal, ...]) -> Block:
             if len(reachable) != 1:
                 continue
             answer = solve_for(left, reachable[0])
+            # An unknown alone on one side has the coefficient 1 or -1.
+            if answer is not None and isolated(left, reachable[0]) is None:
+                try:
+                    slope = simplify(d_dx(left, reachable[0]))
+                except DerivativeError:
+                    continue
+                if _number(slope) == 0 or not constants.issuperset(names(slope)):
+                    continue
             if answer is not None:
                 found = (index, reachable[0], answer)
                 break
@@ -936,11 +994,12 @@ def _tear(unknowns: tuple[str, ...], equations: tuple[ir.Equal, ...]) -> Block:
         ir.Equal(simplify(substitute(residual(equation), table)), ZERO, equation.span)
         for equation in left_over
     )
-    return Block(tuple(torn), torn_equations, torn=tuple(folded))
+    return Block(tuple(torn), torn_equations, torn=tuple(folded), written=equations)
 
 
 def _blocks(work: _Work, matched: dict[int, str]) -> tuple[Block, ...]:
     """Sort the matched equations into block-lower-triangular order."""
+    constants = work.constants()
     producer = {name: equation for equation, name in matched.items()}
     nodes = sorted(matched)
     edges = {
@@ -967,7 +1026,13 @@ def _blocks(work: _Work, matched: dict[int, str]) -> tuple[Block, ...]:
                 blocks.append(Block(unknowns, equations, direct[0], direct[1]))
                 continue
             assignment = solve_for(left, unknowns[0])
-            pivot = simplify(d_dx(left, unknowns[0]))
+            try:
+                pivot = simplify(d_dx(left, unknowns[0]))
+            except DerivativeError as error:
+                raise CausalizationError(
+                    f"{work.name}: the equation `{_show(equations[0])}`{_where(equations[0])}"
+                    f" cannot be solved for {unknowns[0]!r}: {error}"
+                ) from error
             # A pivot that folds to a constant zero means the unknown's coefficient in the equation
             # meant to compute it is zero: the equation does not determine it. This is what an
             # inconsistent algebraic loop reduces to -- `a = b + 1` and `b = a + 1` leave `0 = 2`
@@ -975,13 +1040,14 @@ def _blocks(work: _Work, matched: dict[int, str]) -> tuple[Block, ...]:
             # zero, a bare ZeroDivisionError with no clue which equations were at fault.
             if _number(pivot) == 0:
                 raise CausalizationError(
-                    f"{work.name}: the equation `{_show(equations[0])}` cannot be solved for "
+                    f"{work.name}: the equation `{_show(equations[0])}`{_where(equations[0])}"
+                    f" cannot be solved for "
                     f"{unknowns[0]!r} -- its coefficient there is zero, so this is a singular "
                     "algebraic loop with no solution (two equations saying incompatible things)."
                 )
             blocks.append(Block(unknowns, equations, assignment, pivot))
             continue
-        blocks.append(_tear(unknowns, equations))
+        blocks.append(_tear(unknowns, equations, constants))
     return tuple(blocks)
 
 
@@ -1011,9 +1077,12 @@ def _states(work: _Work, matched: dict[int, str]) -> tuple[str, ...]:
     free = [name for name in work.variables if work.is_unknown(name) and name not in solved]
     stateless = [name for name in free if name not in work.derivative]
     if stateless:
+        # The first equation that reads one of them, so that the message has a source line.
+        reader = next((e for e in work.equations if not work.reads(e).isdisjoint(stateless)), None)
+        read = f"; `{_show(reader)}`{_where(reader)} reads it" if reader is not None else ""
         raise CausalizationError(
             f"{work.name}: nothing determines {', '.join(sorted(stateless))} -- the model is "
-            f"structurally singular"
+            f"structurally singular{read}"
         )
     return tuple(sorted(free, key=lambda name: work.order[name]))
 
@@ -1151,7 +1220,8 @@ def _when(when: ir.When, work: _Work) -> ir.When:
                 tuple(_statement(s, work) for s in branch.body),
             )
             for branch in when.branches
-        )
+        ),
+        when.span,
     )
 
 
@@ -1175,6 +1245,85 @@ def _array_blocks(flat: FlatModel, work: _Work, mode: Mode) -> tuple[ArrayBlock,
     return tuple(found)
 
 
+def _with_read_derivatives(  # noqa: C901 - one walk over the blocks, then one matching
+    work: _Work, mode: Mode, initial: Sequence[ir.Equal]
+) -> Mode:
+    """``mode`` with blocks for each ``der(v)`` an initial equation reads of a ``v`` that is no state.
+
+    ``der(aimc.idq_sr) = zeros(2)`` (``IMC_Initialize``): ``idq_sr`` is computed from the
+    states, so no equation has its derivative. The equations of the block that computes
+    ``v`` are differentiated in time. A derivative that the new equations read and that no
+    block computes is added the same way. The new equations are then matched to the new
+    derivatives and sorted into blocks, which go after the others. A new equation with no
+    derivative left for it is dropped: index reduction has its content already.
+
+    Raises:
+        CausalizationError: ``v`` is computed by no block, an equation of its block has no
+            derivative rule, or no new equation is left for a derivative.
+    """
+    producer = {name: block for block in mode.blocks for name in block.solved}
+    computed = set(producer) | set(mode.derivative.values())
+    constants = work.still()
+    equations: list[ir.Equal] = []
+    wanted: list[str] = []
+    visited: set[int] = set()
+    pending = [
+        name
+        for equation in initial
+        for name in sorted(work.reads(equation))
+        if name in work.integral and name not in computed
+    ]
+    while pending:
+        derivative = pending.pop()
+        if derivative in wanted:
+            continue
+        wanted.append(derivative)
+        base = work.integral[derivative]
+        block = producer.get(base)
+        if block is None:
+            raise CausalizationError(
+                f"{work.name}: an initial equation reads der({base}), and no equation"
+                f" computes {base!r}"
+            )
+        if id(block) in visited:
+            continue
+        visited.add(id(block))
+        for equation in block.written or block.equations:
+            try:
+                derived = ir.Equal(
+                    simplify(d_dt(equation.lhs, constants)),
+                    simplify(d_dt(equation.rhs, constants)),
+                    equation.span,
+                )
+            except DerivativeError as error:
+                raise CausalizationError(
+                    f"{work.name}: an initial equation reads der({base}), and"
+                    f" `{_show(equation)}`{_where(equation)} cannot be differentiated: {error}"
+                ) from error
+            named = _named(derived, work)
+            equations.append(named)
+            pending.extend(
+                name
+                for name in sorted(work.reads(named))
+                if name in work.integral and name not in computed
+            )
+    if not wanted:
+        return mode
+    part = _Work(name=work.name, equations=equations)
+    for name in wanted:
+        part.declare(work.variables[name])
+    matching = _Matching(part)
+    for index in range(len(equations)):
+        matching.augment(index, set())
+    missing = sorted(set(wanted) - set(matching.matched.values()))
+    if missing:
+        raise CausalizationError(
+            f"{work.name}: an initial equation reads {', '.join(missing)}, and the"
+            f" differentiated equations do not determine it"
+        )
+    return replace(mode, blocks=(*mode.blocks, *_blocks(part, matching.matched)))
+
+
 def causalize(flat: FlatModel) -> System:
     """Arrange a flat model into states and a sorted sequence of blocks.
 
@@ -1192,6 +1341,11 @@ def causalize(flat: FlatModel) -> System:
         # Equation `k` of the work is still flat equation `k`: no alias went, nothing was
         # differentiated. Only then can a loop's cells be found among the blocks by position.
         modes = (replace(modes[0], arrays=_array_blocks(flat, work, modes[0])),)
+    initial_equations = tuple(
+        _apply_to(_named(equation, work), work.aliases) for equation in flat.initial_equations
+    )
+    if len(modes) == 1:
+        modes = (_with_read_derivatives(work, modes[0], initial_equations),)
     return System(
         name=flat.name,
         variables=tuple(sorted(work.variables.values(), key=lambda v: work.order[v.name])),
@@ -1199,9 +1353,7 @@ def causalize(flat: FlatModel) -> System:
         index=1 + max(work.depth.values(), default=0),
         aliases=dict(work.aliases),
         whens=tuple(_when(when, work) for when in flat.whens),
-        initial_equations=tuple(
-            _apply_to(_named(equation, work), work.aliases) for equation in flat.initial_equations
-        ),
+        initial_equations=initial_equations,
         # An assert's condition is resolved the way a `when`'s is -- derivatives named and
         # aliases substituted -- so it reads the same variables the run reports, and the
         # simulator can evaluate it against the trajectory.
@@ -1215,3 +1367,116 @@ def causalize(flat: FlatModel) -> System:
             for check in flat.asserts
         ),
     )
+
+
+# --------------------------------------------------------------------------------------
+# The initial equations, solved together with the model equations
+# --------------------------------------------------------------------------------------
+
+
+def _model_equations(mode: Mode) -> list[ir.Equal]:
+    """The equations of a mode's blocks, a torn block as it was before tearing."""
+    equations: list[ir.Equal] = []
+    for block in mode.blocks:
+        equations.extend(block.written or block.equations)
+    return equations
+
+
+def _follows(equation: ir.Equal, blocks: Sequence[Block]) -> bool:
+    """Whether ``equation`` holds once the 1x1 blocks' assignments are put into it."""
+    assignments = {
+        block.unknowns[0]: block.assignment for block in blocks if block.assignment is not None
+    }
+    done: dict[str, ir.Expr] = {}
+
+    def value(name: str, active: frozenset[str]) -> ir.Expr | None:
+        if name in done:
+            return done[name]
+        node = assignments.get(name)
+        if node is None or name in active:
+            return None
+        table = {
+            other: found
+            for other in _unique(names(node))
+            if (found := value(other, active | {name})) is not None
+        }
+        done[name] = simplify(substitute(node, table)) if table else node
+        return done[name]
+
+    left = residual(equation)
+    table = {
+        name: found
+        for name in _unique(names(left))
+        if (found := value(name, frozenset())) is not None
+    }
+    number = _number(simplify(substitute(left, table)))
+    return number is not None and abs(number) <= _FOLLOWS
+
+
+_FOLLOWS = 1e-12
+"""The largest residual of an initial equation that counts as following from the others."""
+
+
+def start_blocks(
+    system: System,
+    required: Sequence[ir.Equal],
+    optional: Sequence[ir.Equal] = (),
+    free: Collection[str] = (),
+    read: Collection[str] = (),
+) -> tuple[tuple[Block, ...], tuple[ir.Equal, ...]]:
+    """The blocks that solve the initial equations together with the model equations.
+
+    The unknowns are the states, the variables the model's blocks compute, and ``free``
+    (``fixed = false`` parameters). The equations are the model equations, then
+    ``state = start`` for each ``fixed = true`` state, then ``required`` (the initial
+    equations), then ``optional``. An equation is matched in that order, so a later one
+    never takes the unknown of an earlier one. A state no equation is matched to keeps its
+    start value.
+
+    Returns the blocks in evaluation order, and the equations of ``required`` that no
+    unknown was left for and that do not follow from the 1x1 blocks. An ``optional``
+    equation with no unknown left is dropped.
+
+    Only the blocks that a state, a ``free`` name or a name in ``read`` needs are returned.
+
+    Raises:
+        CausalizationError: A matched equation has a zero coefficient on its unknown.
+    """
+    mode = system.mode
+    work = _Work(name=system.name, equations=[])
+    for variable in system.variables:
+        work.declare(
+            replace(variable, variability="continuous") if variable.name in free else variable
+        )
+    work.derivative = dict(mode.derivative)
+    work.integral = {derivative: state for state, derivative in mode.derivative.items()}
+    model = _model_equations(mode)
+    fixed = [
+        ir.Equal(_ref(name), system[name].start or ir.RealLiteral(0.0))
+        for name in mode.states
+        if system[name].fixed
+    ]
+    work.equations = [*model, *fixed, *required, *optional]
+    matching = _Matching(work, excluded=frozenset(mode.states))
+    waiting = [index for index in range(len(work.equations)) if not matching.augment(index, set())]
+    matching.excluded = frozenset()
+    unmatched = [index for index in waiting if not matching.augment(index, set())]
+    blocks = _blocks(work, matching.matched)
+    first = len(model) + len(fixed)
+    last = first + len(required)
+    left_over = tuple(
+        work.equations[index]
+        for index in unmatched
+        if first <= index < last and not _follows(work.equations[index], blocks)
+    )
+    needed = set(mode.states) | set(free) | set(read)
+    kept: list[Block] = []
+    for block in reversed(blocks):
+        if needed.isdisjoint(block.solved):
+            continue
+        kept.append(block)
+        for equation in block.equations:
+            needed.update(names(equation.lhs), names(equation.rhs))
+        for _, value in block.torn:
+            needed.update(names(value))
+    return tuple(reversed(kept)), left_over
