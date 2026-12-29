@@ -1,13 +1,15 @@
 ---
-title: "The state at a time event is interpolated inside a step that crossed the event"
-status: open
+title: The state at a time event is interpolated inside a step that crossed the event
+status: done
 area: sim
 owner: null
 filed: 2026-12-29
+fixed_in: 2bfb451
+needs:
+  - MO-9
 kind: bug
 scope: M
 verify: test
-needs: [MO-9]
 ---
 
 ## Measured

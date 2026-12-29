@@ -1,13 +1,15 @@
 ---
-title: "35 of 91 Standard Library examples differ from the reference results"
-status: open
+title: 35 of 91 Standard Library examples differ from the reference results
+status: done
 area: sim
 owner: null
 filed: 2026-12-29
+fixed_in: 2bfb451
+needs:
+  - MO-9
 kind: bug
 scope: L
 verify: probe
-needs: [MO-9]
 ---
 
 ## Measured

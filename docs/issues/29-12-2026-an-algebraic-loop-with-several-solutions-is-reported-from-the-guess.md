@@ -1,13 +1,15 @@
 ---
-title: "An algebraic loop with several solutions is reported from the guess of the end of the run"
-status: open
+title: An algebraic loop with several solutions is reported from the guess of the end of the run
+status: done
 area: sim
 owner: null
 filed: 2026-12-29
+fixed_in: 2bfb451
+needs:
+  - MO-9
 kind: bug
 scope: L
 verify: test
-needs: [MO-9]
 ---
 
 ## Measured
