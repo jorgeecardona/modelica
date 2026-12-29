@@ -1,9 +1,10 @@
 ---
 title: There is no dual active bridge example
-status: open
+status: done
 area: sim
 owner: null
 filed: 2026-12-29
+fixed_in: c770c66
 needs:
   - MO-10
 kind: story
