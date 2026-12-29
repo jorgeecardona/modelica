@@ -1,9 +1,10 @@
 ---
 title: 2 examples differ from the reference because the reference has no sample where the signal turns
-status: open
+status: done
 area: verify
 owner: null
 filed: 2026-12-29
+fixed_in: 5702a3d
 needs:
   - MO-9
 kind: bug

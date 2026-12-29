@@ -1,9 +1,10 @@
 ---
 title: The engine lacks the event and Newton rules that made 9 examples agree on SciPy
-status: open
+status: done
 area: sim
 owner: null
 filed: 2026-12-29
+fixed_in: 5702a3d
 needs:
   - MO-9
 kind: bug
