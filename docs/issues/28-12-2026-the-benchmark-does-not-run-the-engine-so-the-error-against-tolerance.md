@@ -1,9 +1,10 @@
 ---
 title: The benchmark does not run the engine, so the error against tolerance is measured for HIRES only
-status: open
+status: done
 area: verify
 owner: null
 filed: 2026-12-28
+fixed_in: "1415443"
 needs:
   - MO-7
 kind: story

@@ -110,7 +110,6 @@ cabildo issues show <slug>
 | [SSP 2.0 — the master's protocol is specified and checked, and nothing reads an .ssp](03-08-2026-ssp-read-the-archive-and-run-the-master.md) | ssp | story | L | test | open | fmi-import |
 | [Composed FMUs with rollback is the workload that would justify partial-order reduction](03-08-2026-partial-order-reduction-for-composed-fmus.md) | verify | idea | L | probe | open | ssp-read-the-archive-and-run-the-master |
 | [No result is compared with the Standard Library reference results](28-12-2026-no-result-is-compared-with-the-standard-library-reference-results.md) | verify | spike | M | probe | open | — |
-| [The benchmark does not run the engine, so the error against tolerance is measured for HIRES only](28-12-2026-the-benchmark-does-not-run-the-engine-so-the-error-against-tolerance.md) | verify | story | S | test | open | — |
 
-_31 open — 25 open, 3 in-progress, 3 blocked; 65 done. Generated; edit the files, then `prodc issue reindex`._
+_30 open — 24 open, 3 in-progress, 3 blocked; 66 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->
