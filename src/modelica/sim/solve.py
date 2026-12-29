@@ -24,6 +24,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 import numpy as np
+import scipy.integrate  # pyright: ignore[reportMissingTypeStubs]
 from scipy.integrate import (  # pyright: ignore[reportMissingTypeStubs]
     solve_ivp,  # pyright: ignore[reportUnknownVariableType]
 )
@@ -36,6 +37,7 @@ from modelica.sim.result import Event, Result, Stats
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from collections.abc import Set as AbstractSet
 
     from numpy.typing import NDArray
 
@@ -81,6 +83,19 @@ any window at all.
 
 _ITERATIONS = 100
 """Events allowed to act at one instant before the iteration is called non-convergent."""
+
+_NODES: Final = (0.1550510257216822, 0.6449489742783178)
+"""Where `_Run._follow` solves the blocks inside an accepted step, as fractions of the step.
+
+The two inner collocation points of Radau IIA of order 5, the default method. The end of the
+step is the third.
+"""
+
+_CLEAR = 1e-6
+"""How far from zero an indicator is read as a decision, at an instant where it already acted."""
+
+_AGAIN = 2
+"""How many more times a relation acts at one instant, after the first (`_Run._stale`)."""
 
 _REARM = 1e-9
 """How far a crossing that just fired is held off zero while the run leaves it behind.
@@ -342,6 +357,11 @@ a guard against a shape nobody has, chosen rather than found.
 """
 
 
+def _on_zero(t: float, rate: float) -> float:
+    """How far from zero the rounding of ``t`` can leave an indicator that is ``rate * time``."""
+    return 32.0 * np.finfo(float).eps * abs(t) * abs(rate)
+
+
 def _grid(
     start: float,
     stop: float,
@@ -398,13 +418,84 @@ class _Run:
         self.rearm: dict[int, float] = {}
         self.rearm_at = -np.inf
         """The instant `rearm` was set at; a settle at another instant starts it afresh."""
+        self.guesses = np.array(kernel.code.guesses, dtype=np.intp)
+        self.anchor = w[self.guesses].copy()
+        """The Newton guesses (`Code.guesses`) as the last accepted step left them.
+
+        A block with several solutions (a Schmitt trigger) returns the one nearest its guess.
+        A trial step that is rejected, a Jacobian and a root search all solve the blocks away
+        from the trajectory, and the guess they leave must not decide the solution of the
+        next step. So each of them starts from this copy, and only an accepted step moves it.
+        """
+        self.last = -np.inf
+        """The instant of the last derivative SciPy asked for.
+
+        The stages of one trial step are asked for in order of time, so a stage starts from
+        the guess of the stage before it. A call that goes back in time starts a new trial,
+        from `anchor`.
+        """
+        self.trail: list[tuple[float, NDArray[np.float64]]] = [(-np.inf, self.anchor)]
+        """The instant and the `anchor` of the start of the segment and of each accepted step."""
+        self.solver: Any = self._anchored() if self.guesses.size else method
+        self.timed: dict[int, float] = {}
+        """The next instant of each time event with a `Trigger.rate`, as `_next_time` found it."""
         self.steps = 0
         self.jacobians = 0
         self.triggers = [self._trigger(k) for k in range(kernel.events)]
 
     # -- the functions SciPy calls ------------------------------------------------------
 
+    def _anchored(self) -> Any:  # noqa: ANN401 - a SciPy solver class
+        """The SciPy solver class of `method`, telling `_accept` about every accepted step."""
+        run = self
+        base: Any = getattr(scipy.integrate, self.method)
+
+        class Anchored(base):
+            def _step_impl(self) -> tuple[bool, str | None]:
+                before = self.t
+                outcome = cast("tuple[bool, str | None]", super()._step_impl())  # pyright: ignore[reportUnknownMemberType]
+                if outcome[0]:
+                    # Radau sets ``t_old`` itself. For the other methods SciPy sets it after
+                    # this call, and the interpolant of the step reads it.
+                    self.t_old = before
+                    run._follow(self)
+                return outcome
+
+        return Anchored
+
+    def _follow(self, solver: Any) -> None:  # noqa: ANN401 - a SciPy solver
+        """Move `anchor` along the step ``solver`` just accepted.
+
+        The blocks are solved at `_NODES` inside the step, in order, each from the guess of
+        the one before. When the solution the anchor is on ends inside the step, the anchor
+        moves to the other one there, and stays on it when the step ends back in the range
+        where both exist. Solving at the end of the step only would return the old solution,
+        and the run would stay at the point where it ends.
+        """
+        before, after = float(solver.t_old), float(solver.t)
+        inside = solver.dense_output()
+        slope = np.empty(self.kernel.states)
+        self.w[self.guesses] = self.anchor
+        for node in _NODES:
+            moment = before + node * (after - before)
+            self.kernel.rhs(moment, inside(moment), self.p, self.w, slope)
+        self.kernel.rhs(after, solver.y, self.p, self.w, slope)
+        self.anchor = self.w[self.guesses].copy()
+        self.trail.append((after, self.anchor))
+        if getattr(solver, "f", None) is not None:
+            # The derivative the next step starts from, on the solution the anchor is on.
+            solver.f = slope
+
+    def _accept(self, t: float, y: NDArray[np.float64]) -> None:
+        """Move `anchor` to the solution of the blocks at the start of a segment."""
+        self.w[self.guesses] = self.anchor
+        self.kernel.rhs(t, y, self.p, self.w, np.empty(self.kernel.states))
+        self.anchor = self.w[self.guesses].copy()
+
     def derivative(self, t: float, y: NDArray[np.float64]) -> NDArray[np.float64]:
+        if t <= self.last:
+            self.w[self.guesses] = self.anchor
+        self.last = t
         return self.kernel.rhs(t, y, self.p, self.w, np.empty(self.kernel.states))
 
     def sparse_slope(
@@ -427,6 +518,7 @@ class _Run:
         )
 
         data = np.empty(len(self.indices))
+        self.w[self.guesses] = self.anchor
         self.kernel.jacobian_sparse(t, y, self.p, self.w, data)
         return csr_array((data, self.indices, self.indptr), shape=(n := self.kernel.states, n))
 
@@ -441,6 +533,7 @@ class _Run:
         magnitude less often than the right-hand side.
         """
         n = self.kernel.states
+        self.w[self.guesses] = self.anchor
         return self.kernel.jacobian(t, y, self.p, self.w, np.zeros((n, n)))
 
     def _trigger(self, index: int) -> Callable[[float, NDArray[np.float64]], float]:
@@ -452,6 +545,7 @@ class _Run:
         """
 
         def crossing(t: float, y: NDArray[np.float64]) -> float:
+            self.w[self.guesses] = self.anchor
             z = self.kernel.indicators(t, y, self.p, self.w, np.empty(self.kernel.events))
             return float(z[index]) + self.rearm.get(index, 0.0)
 
@@ -459,7 +553,8 @@ class _Run:
             # A time event: `run` ends the segment at its instant (`_next_time`).
             return -1.0
 
-        if self.kernel.code.events[index].at is not None:
+        trigger = self.kernel.code.events[index]
+        if trigger.at is not None or trigger.rate is not None:
             crossing = never
 
         crossing.terminal = True  # pyright: ignore[reportFunctionMemberAccess]
@@ -483,20 +578,31 @@ class _Run:
             # A time event due at the start (``sample(0, ...)``) fires there, before any step.
             y = self._settle(start, y, first, events)
         while t < stop:
-            due = self._next_time(t)
+            due = self._next_time(t, y)
             segment = self._segment(t, min(stop, due), y)
             self.steps += len(segment.t) - 1
             self.jacobians += segment.njev
             sampled, trajectory = self._sample(segment, grid)
-            times.append(sampled)
-            values.append(self._observe(sampled, trajectory))
+            observed = self._observe(sampled, trajectory)
+            # Two crossings at one root are located one after the other, with a segment of
+            # no length between them. Its rows show a state the model is in for no time
+            # (one of two switches already moved), so they are not reported.
+            between = bool(times) and segment.status == 1 and self._one_instant(t, segment.t[-1])
+            if not between:
+                times.append(sampled)
+                values.append(observed)
+            together: list[int] = []
             if segment.status == 1:
                 when, at, before = self._fired(segment)
+                together = self._crossed_too(segment, when, at, before)
             elif segment.status == 0 and due <= stop:
                 # A time event: the segment was cut at its instant, so it fires there exactly.
-                when = self._stale(due, segment.y[:, -1], set())
-                assert when is not None  # noqa: S101 - `_next_time` found it due
                 at, before = due, np.asarray(segment.y[:, -1], dtype=float)
+                when = self._stale(due, before, set())
+                if when is None:
+                    # Rounding left the indicator off zero at the instant: step on from here.
+                    t, y = due, before
+                    continue
             else:
                 break
             if self.kernel.code.events[when].terminates:
@@ -514,11 +620,16 @@ class _Run:
                 chatter, stalled_from, stalled_at = 0, len(events), at
             else:
                 chatter += 1
-            y = self._settle(at, before, when, events)
+            y = self._settle(at, before, when, events, together)
             if chatter > _CHATTER:
                 raise SimulationError(self._chattering(at, events[stalled_from:]))
             t = at
         return self._result(times, values, events)
+
+    @staticmethod
+    def _one_instant(before: float, after: float) -> bool:
+        """Whether two instants are a few ULPs apart, which `_fired` reads as one instant."""
+        return after - before <= 8.0 * np.finfo(float).eps * max(abs(after), 1.0)
 
     def _unlocatable(self, t: float, y: NDArray[np.float64], error: ValueError) -> str:
         """Name the relations sitting on zero, rather than repeat SciPy's arithmetic.
@@ -583,6 +694,10 @@ class _Run:
         worth keeping meaningful.
         """
         self._hold_on_threshold(t, y)
+        if self.guesses.size:
+            self.anchor = self.w[self.guesses].copy()
+            self._accept(t, y)
+            self.trail = [(t, self.anchor)]
         chosen = self.sparse_slope if self.sparse else self.slope
         implicit: dict[str, Any] = {"jac": chosen} if self.method in _IMPLICIT else {}
         try:
@@ -592,7 +707,7 @@ class _Run:
                     self.derivative,
                     (t, stop),
                     y,
-                    method=self.method,
+                    method=self.solver,
                     rtol=self.relative,
                     atol=self.absolute,
                     dense_output=True,
@@ -634,7 +749,12 @@ class _Run:
     # -- one instant --------------------------------------------------------------------
 
     def _settle(
-        self, at: float, y: NDArray[np.float64], first: int, events: list[Event]
+        self,
+        at: float,
+        y: NDArray[np.float64],
+        first: int,
+        events: list[Event],
+        together: Sequence[int] = (),
     ) -> NDArray[np.float64]:
         """Apply the event that fired, and then everything it made stale.
 
@@ -660,23 +780,26 @@ class _Run:
         # or that crossing is found again where it already acted and flips back.
         if self.rearm_at != at:
             self.rearm = {}
-        fired: set[int] = set()
-        pending: int | None = first
+        fired: Counter[int] = Counter()
+        # ``together`` crossed in the same step and are past their zero at this instant
+        # (`_crossed_too`). They act here, the lower index first, as roots a few ULPs apart do.
+        queue = sorted({first, *together})
+        pending: int | None = queue.pop(0)
         while pending is not None:
             events.append(Event(at, pending, str(self.kernel.code.events[pending])))
             y = self.kernel.transition(pending, at, y, self.p, self.w, np.empty(len(y)))
-            fired.add(pending)
-            if len(fired) > _ITERATIONS:
+            fired[pending] += 1
+            if fired.total() > _ITERATIONS:
                 message = (
                     f"{self.kernel.name}: event iteration did not converge at t = {at:.12g}"
-                    f" after {len(fired)} events"
+                    f" after {fired.total()} events"
                 )
                 raise SimulationError(message)
-            pending = self._stale(at, y, fired)
+            pending = queue.pop(0) if queue else self._stale(at, y, fired)
         self._settle_previous(at, y)
         self.rearm = {
             index: offset
-            for index in fired | set(self.rearm)
+            for index in set(fired) | set(self.rearm)
             if (offset := self._offset(self.kernel.code.events[index])) is not None
         }
         self.rearm_at = at
@@ -737,34 +860,85 @@ class _Run:
         at = self.kernel.code.events[index].at
         return at is not None and self.w[at] <= t
 
-    def _next_time(self, t: float) -> float:
-        """The earliest time-event instant after ``t`` (`Trigger.at`), or infinity."""
+    def _next_time(self, t: float, y: NDArray[np.float64]) -> float:
+        """The earliest time-event instant after ``t``, or infinity.
+
+        A `Trigger.at` event reads its instant from the workspace. A `Trigger.rate` event has an
+        indicator that is a line in ``time`` until the next event, so its instant is where the
+        line reaches zero. A ``when`` branch counts only while its indicator rises.
+        """
+        events = self.kernel.code.events
         due = [
             self.w[trigger.at]
-            for trigger in self.kernel.code.events
+            for trigger in events
             if trigger.at is not None and self.w[trigger.at] > t
         ]
+        self.timed = {}
+        if any(trigger.rate is not None for trigger in events):
+            z = self.kernel.indicators(t, y, self.p, self.w, np.empty(self.kernel.events))
+            for index, trigger in enumerate(events):
+                rate = trigger.rate
+                if rate is None or (trigger.latch is None and rate < 0.0):
+                    continue
+                if abs(z[index]) <= _on_zero(t, rate) or (z[index] > 0.0) == (rate > 0.0):
+                    continue  # on its zero, or moving away from it
+                self.timed[index] = t - float(z[index]) / rate
+            due.extend(instant for instant in self.timed.values() if instant > t)
         return min(due, default=math.inf)
 
-    def _stale(self, t: float, y: NDArray[np.float64], fired: set[int]) -> int | None:
+    def _after(self, index: int, t: float, z: NDArray[np.float64]) -> float:
+        """The indicator just after ``t``: on its zero, a time event reads the sign of its rate."""
+        trigger = self.kernel.code.events[index]
+        if trigger.rate is None:
+            return float(z[index]) + self.rearm.get(index, 0.0)
+        return trigger.rate if abs(z[index]) <= _on_zero(t, trigger.rate) else float(z[index])
+
+    def _stale(
+        self, t: float, y: NDArray[np.float64], fired: AbstractSet[int] | Counter[int]
+    ) -> int | None:
         """The first latch that no longer agrees with the relation it is holding.
 
         Events that already acted at this instant are skipped, and not only to bound the
         loop: the one that just fired sits *on* its own zero crossing, where the sign of
         its indicator is numerical noise, so asking whether it agrees with itself is not a
         question with an answer.
+
+        One exception. A relation that acted is decided again when its indicator is more
+        than `_CLEAR` from zero, on the other side of its latch: a later event of the same
+        instant moved its input (a ``when`` that restarts a sawtooth, after the relation
+        that compares the sawtooth with a signal). It acts `_AGAIN` more times at most.
         """
         for index, trigger in enumerate(self.kernel.code.events):
             # A time event due at this instant that has not acted yet: two samples can meet.
             if trigger.at is not None and index not in fired and self.w[trigger.at] <= t:
                 return index
         z = self.kernel.indicators(t, y, self.p, self.w, np.empty(self.kernel.events))
-        for index, trigger in enumerate(self.kernel.code.events):
-            if trigger.latch is None or index in fired:
+        # The relations on time first. A signal source is made of them (a trapezoid reads
+        # three), and a relation that compares the source with another signal is decided
+        # from a value the source does not have while one of its own relations is stale.
+        events = sorted(enumerate(self.kernel.code.events), key=lambda item: item[1].rate is None)
+        for index, trigger in events:
+            if index in fired:
+                again = (
+                    trigger.latch is not None
+                    and isinstance(fired, Counter)
+                    and fired[index] <= _AGAIN
+                    and abs(z[index]) > _CLEAR
+                    and bool(z[index] > 0.0) != bool(self.w[trigger.latch] > HELD)
+                )
+                if again:
+                    return index
                 continue
-            if bool(z[index] + self.rearm.get(index, 0.0) > 0.0) != bool(
-                self.w[trigger.latch] > HELD
-            ):
+            if trigger.latch is None:
+                # A ``when`` on time that `_next_time` found due, and that is still true after
+                # the events that acted before it at this instant.
+                # Its instant can be a rounding after ``t``: ``6 * 0.1`` is one ULP above
+                # ``0.5 + 0.1``, where a relation of the same source is due.
+                slack = _on_zero(t, 1.0)
+                if self.timed.get(index, math.inf) <= t + slack and self._after(index, t, z) > 0.0:
+                    return index
+                continue
+            if bool(self._after(index, t, z) > 0.0) != bool(self.w[trigger.latch] > HELD):
                 return index
         return None
 
@@ -782,10 +956,39 @@ class _Run:
         ]
         at = min(time for time, _ in candidates)
         # Roots a few ULPs apart are one instant: the lower index fires first, as on the engine.
-        tie = 8.0 * np.finfo(float).eps * max(abs(at), 1.0)
-        when = min(index for time, index in candidates if time - at <= tie)
+        when = min(index for time, index in candidates if self._one_instant(at, time))
         at = float(segment.t_events[when][-1])
         return when, at, np.asarray(segment.y_events[when][-1], dtype=float)
+
+    def _crossed_too(
+        self, segment: _Solution, when: int, at: float, y: NDArray[np.float64]
+    ) -> list[int]:
+        """The other crossings whose indicator changed sign in the step that ``when`` ended.
+
+        SciPy reports the first crossing of a step and no other. A second one with the same
+        root (a ``when u`` and the relation ``u`` itself, in a ``Timer``) is past its zero at
+        the instant by rounding, so the next segment starts on the far side and never
+        reports it: the ``when`` is lost. A crossing that rounding left before its zero is
+        not listed here. The next segment finds it.
+        """
+        events = self.kernel.code.events
+        z = [
+            self.kernel.indicators(t, state, self.p, self.w, np.empty(self.kernel.events))
+            for t, state in ((float(segment.t[-2]), segment.y[:, -2]), (at, y))
+        ]
+        found: list[int] = []
+        for index, trigger in enumerate(events):
+            if index == when or trigger.switch is not None:
+                continue
+            if trigger.at is not None or trigger.rate is not None:
+                continue
+            offset = self.rearm.get(index, 0.0)
+            before, after = z[0][index] + offset, z[1][index] + offset
+            rose = before <= 0.0 < after
+            fell = before >= 0.0 > after
+            if (rose and trigger.direction >= 0.0) or (fell and trigger.direction <= 0.0):
+                found.append(index)
+        return found
 
     # -- output ------------------------------------------------------------------------
 
@@ -798,10 +1001,17 @@ class _Run:
         part of the answer: a latched relation holds what it decided at the *last* event,
         and reading the tank's flow at t = 10 with the latch that fired at t = 22 would
         report it empty while it was still draining.
+
+        Each row starts its Newton guesses from `trail`: the guesses of the last accepted
+        step at or before the row. So a row reports the solution the integration was on.
         """
         values = np.empty((self.kernel.observed, len(times)))
         buffer = np.empty(self.kernel.observed)
+        starts = np.array([moment for moment, _ in self.trail])
         for column, moment in enumerate(times):
+            if self.guesses.size:
+                step = max(int(np.count_nonzero(starts <= moment)) - 1, 0)
+                self.w[self.guesses] = self.trail[step][1]
             self.kernel.observe(float(moment), trajectory[:, column], self.p, self.w, buffer)
             values[:, column] = buffer
         return values

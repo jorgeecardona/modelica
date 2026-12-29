@@ -30,3 +30,14 @@ it reads only `time`, parameters and discrete variables.
 A step ends at the instant of an event whose condition compares `time` with parameters and
 discrete variables. `Differentiator` agrees in `scripts/agree.py`, and a test asserts that a stiff
 state is continuous over a corner of its input.
+
+## Result
+Measured on SciPy, 2026-12-29, after the fix: `Differentiator` agrees, with a worst deviation of
+1.3e-9. `ChopperStepDown_R`, `ChopperStepUp_R` and `NandGate` agree too.
+
+`Trigger.rate` is the derivative of an indicator with respect to `time`, set when the condition
+reads only `time`, parameters and discrete variables. `_Run._next_time` ends the segment where
+such an indicator reaches zero. `tests/test_time_event_instant.py` has the tests.
+
+The engine does not have this:
+[issue](29-12-2026-the-engine-lacks-the-event-and-newton-rules-that-made-9-examples.md).

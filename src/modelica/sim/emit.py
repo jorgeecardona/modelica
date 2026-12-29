@@ -108,6 +108,7 @@ __all__ = [
     "BISECTIONS",
     "HELD",
     "ITERATIONS",
+    "REACHES",
     "TOLERANCE",
     "Code",
     "EmitError",
@@ -124,6 +125,19 @@ ITERATIONS: Final = 50
 
 TOLERANCE: Final = 1e-12
 """Step size below which a Newton iteration counts as converged."""
+
+REACHES: Final = 80
+"""How many times a scalar Newton block doubles the distance it searches for a sign change.
+
+The first distance is 1e-6 of the iterate's magnitude, so the last one is 1e18 times it.
+"""
+
+CYCLE: Final = 1e-9
+"""How near, relative to its size, a Newton iterate is to the one two steps before it when
+the iteration is read as a cycle of two points."""
+
+LINE: Final = 1e-15
+"""The fraction of the line between two Newton iterates at which its halving stops."""
 
 BISECTIONS: Final = 200
 """Halvings of the bracket when the Newton iteration of a scalar block did not converge."""
@@ -453,6 +467,15 @@ class Trigger:
     state event.
     """
 
+    rate: float | None = None
+    """The derivative of the indicator with respect to ``time``, for a time event.
+
+    Set when the condition reads only ``time``, parameters and discrete variables, and its
+    indicator is ``rate * time`` plus a value that changes only at events. The instant is then
+    known before the step: `modelica.sim.solve` ends the step there, with no root search inside
+    a step that crossed it. ``None`` for a state event, and when :attr:`at` is set.
+    """
+
     def __str__(self) -> str:
         if self.terminates:
             return f"terminate: {self.message}" if self.message else "terminate"
@@ -760,6 +783,48 @@ def _read_pre(node: ir.Expr, reads: Mapping[str, ir.Expr]) -> ir.Expr:
             return node
 
 
+def _calls(node: ir.Expr) -> set[str]:
+    """The names of the functions and operators ``node`` calls."""
+    match node:
+        case ir.Call(name=name, args=args):
+            return {name}.union(*(_calls(a) for a in args))
+        case ir.Binary(lhs=lhs, rhs=rhs):
+            return _calls(lhs) | _calls(rhs)
+        case ir.Unary(operand=operand):
+            return _calls(operand)
+        case ir.IfExpr(condition=condition, then=then, otherwise=otherwise):
+            return _calls(condition) | _calls(then) | _calls(otherwise)
+        case _:
+            return set()
+
+
+def _simplified(node: ir.Expr) -> ir.Expr:
+    """``node`` with each ``homotopy(actual, simplified)`` replaced by its ``simplified``."""
+    match node:
+        case ir.Call(name="homotopy", args=(_, simple, *_)):
+            return _simplified(simple)
+        case ir.Binary(op=op, lhs=lhs, rhs=rhs):
+            return ir.Binary(op, _simplified(lhs), _simplified(rhs))
+        case ir.Unary(op=op, operand=operand):
+            return ir.Unary(op, _simplified(operand))
+        case ir.Call(name=name, args=args, named=named):
+            return ir.Call(name, tuple(_simplified(a) for a in args), named)
+        case ir.IfExpr(condition=condition, then=then, otherwise=otherwise):
+            return ir.IfExpr(_simplified(condition), _simplified(then), _simplified(otherwise))
+        case _:
+            return node
+
+
+def _simplified_block(block: Block) -> Block:
+    """``block`` with every ``homotopy`` read as its ``simplified`` argument."""
+    return replace(
+        block,
+        equations=tuple(ir.Equal(_simplified(e.lhs), _simplified(e.rhs)) for e in block.equations),
+        assignment=None if block.assignment is None else _simplified(block.assignment),
+        torn=tuple((name, _simplified(value)) for name, value in block.torn),
+    )
+
+
 def _before(node: ir.Expr) -> ir.Expr:
     """``pre(x)`` as ``x``, for differentiating a ``reinit`` with respect to where it came from.
 
@@ -862,6 +927,14 @@ class Code:
 
     sensitivity: tuple[str, ...] = ()
     """The parameters ``jacobian_parameters`` differentiates against, in column order."""
+
+    guesses: tuple[int, ...] = ()
+    """Workspace slots that hold the starting guess of a Newton block.
+
+    Every function that solves the blocks reads its guess there and writes its solution back.
+    `modelica.sim.solve` keeps the guess of the last accepted step, so that a block with
+    several solutions stays on the one the trajectory is on.
+    """
 
     sparsity: tuple[tuple[int, ...], ...] = ()
     """`modelica.ir.system.Mode.sparsity` for the chosen mode, carried so a caller holding
@@ -1224,7 +1297,24 @@ class Emitter:
         jumps between the two limits and never reaches the linear part. The loop keeps the
         last iterate with a negative residual and the last one with a positive residual.
         When the iterations run out and it holds both, and both are finite, it halves that
-        bracket instead of returning the last iterate. A block with two or more unknowns has no such fallback.
+        bracket instead of returning the last iterate.
+
+        When the iterations run out and every residual had one sign, the solution Newton was
+        on has ended (a Schmitt trigger at its threshold: the residual touches zero at no
+        point near the guess). The loop then reads the residual at the last iterate plus and
+        minus a distance that doubles, `REACHES` times at most, and halves the first pair of
+        neighbours with residuals of opposite sign. The last iterate is returned when no
+        such pair is found.
+
+        A block with two or more unknowns that does not converge is searched on the line
+        between its last two iterates. The iteration stops early when an iterate is within
+        `CYCLE` of the one two steps before it. A limiter inside a loop of several unknowns
+        (``DifferentialAmplifier``: the op amp's supply is not grounded) leaves Newton
+        jumping between two points, one for each limit, and the solution is on the linear
+        part between them. The residual vector is projected on its change from the first
+        point to the second. When that projection changes sign, the line is halved to where
+        it is zero, and Newton runs once more from there. When it does not change sign, or
+        the second run does not converge, the last iterate is returned as before.
         """
         residuals = [residual(equation) for equation in block.equations]
         negated = [ir.Unary("-", r) for r in residuals]
@@ -1245,6 +1335,40 @@ class Emitter:
                 f"    if abs(_step) < {TOLERANCE}:",
                 "        break",
                 "else:",
+                "    if _lo is None or _hi is None:",
+                f"        _near = {name}",
+                "        _sign = 0.0",
+                "        _below = _above = _near",
+                "        _reach = 0.5e-6 * max(1.0, abs(_near))",
+                "        _lo = _hi = None",
+                # One loop, and the residual written once in it: `_define` puts a shared
+                # subexpression before the first line that reads it at one indentation, so
+                # a second read deeper in the same block would get the value of the first.
+                f"        for _k in range({2 * REACHES + 1}):",
+                "            if _k % 2 == 1:",
+                "                _reach = 2.0 * _reach",
+                f"            {name} = _near + (0.0 if _k == 0 else -_reach if _k % 2 else _reach)",
+                "            try:",
+                f"                _res = {value}",
+                "            except (ArithmeticError, ValueError):",
+                "                _res = float('nan')",
+                "            if _k == 0:",
+                "                _sign = _res",
+                "                if _sign != _sign or _sign == 0.0:",
+                "                    break",
+                "                continue",
+                "            if _res != _res:",
+                "                continue",
+                "            if _res * _sign > 0.0:",
+                f"                if {name} < _near:",
+                f"                    _below = {name}",
+                "                else:",
+                f"                    _above = {name}",
+                "                continue",
+                f"            _edge = _below if {name} < _near else _above",
+                f"            _lo, _hi = (_edge, {name}) if _sign < 0.0 else ({name}, _edge)",
+                "            break",
+                f"        {name} = _near",
                 "    if _lo is not None and _hi is not None and abs(_hi - _lo) < float('inf'):",
                 f"        for _ in range({BISECTIONS}):",
                 f"            {name} = 0.5 * (_lo + _hi)",
@@ -1258,13 +1382,72 @@ class Emitter:
                 f"            if abs(_hi - _lo) <= {TOLERANCE} * max(1.0, abs({name})):",
                 "                break",
             ]
-        lines = [header, *self.system_lines(block, jacobian, negated, indent="    ")]
+        unknowns = [self.symbols[u] for u in block.unknowns]
+        point = ", ".join(unknowns)
+        lines = [
+            "for _pass in range(2):",
+            "    _was = _two = None",
+            "    _done = False",
+            f"    {header}",
+            *self.system_lines(block, jacobian, negated, indent="        "),
+            "        _two = _was",
+            f"        _was = ({point},)",
+        ]
+        lines.extend(f"        {u} = {u} + _x[{position}]" for position, u in enumerate(unknowns))
         lines.extend(
-            f"    {self.symbols[u]} = {self.symbols[u]} + _x[{position}]"
-            for position, u in enumerate(block.unknowns)
+            [
+                f"        if np.max(np.abs(_x)) < {TOLERANCE}:",
+                "            _done = True",
+                "            break",
+                # Back on the point of two iterations ago: the cycle will not end.
+                "        if _two is not None and max(",
+                f"            abs(_a - _b) for _a, _b in zip(({point},), _two)",
+                f"        ) <= {CYCLE} * (1.0 + max(abs(_b) for _b in _two)):",
+                "            break",
+                "    if _done or _pass == 1:",
+                "        break",
+                f"    _to = ({point},)",
+                "    _lo, _hi = 0.0, 1.0",
+                "    _first = _along = None",
+                # One loop, and the residuals written once in it, for the reason given in
+                # the scalar search above.
+                f"    for _k in range({BISECTIONS + 2}):",
+                "        _s = float(_k) if _k < 2 else 0.5 * (_lo + _hi)",
+            ]
         )
-        lines.append(f"    if np.max(np.abs(_x)) < {TOLERANCE}:")
-        lines.append("        break")
+        lines.extend(
+            f"        {u} = _was[{position}] + _s * (_to[{position}] - _was[{position}])"
+            for position, u in enumerate(unknowns)
+        )
+        lines.append("        try:")
+        lines.append(
+            "            _r = np.array(["
+            + ", ".join(f"float({self.expr(r)})" for r in residuals)
+            + "])"
+        )
+        lines.extend(
+            [
+                "        except (ArithmeticError, ValueError):",
+                "            break",
+                "        if _k == 0:",
+                "            _first = _r",
+                "            continue",
+                "        if _k == 1:",
+                "            _along = _r - _first",
+                "            if not float(_first @ _along) < 0.0 < float(_r @ _along):",
+                "                break",
+                "            continue",
+                "        _side = float(_r @ _along)",
+                "        if _side < 0.0:",
+                "            _lo = _s",
+                "        elif _side > 0.0:",
+                "            _hi = _s",
+                "        else:",
+                "            break",
+                f"        if _hi - _lo <= {LINE}:",
+                "            break",
+            ]
+        )
         return lines
 
     def blocks(self, mode: Mode) -> list[str]:
@@ -1881,7 +2064,10 @@ class Emitter:
         there is no previous event to inherit a value from, so the live answer *is* the
         latched one.
         """
-        body = self.live(self.system.mode) if self.watched or self.pre_reads else []
+        mode = self.system.mode
+        body = self.simplified_start(mode)
+        if self.watched or self.pre_reads or body:
+            body.extend(self.live(mode))
         body.extend(
             f"w[{self.holding(position)}] = 1.0 if {emit_expr(relation, self.symbols)} else 0.0"
             for position, relation in enumerate(self.watched)
@@ -1891,6 +2077,29 @@ class Emitter:
             f"w[{self.slots[name]}] = float({self.symbols[name]})" for name in self.pre_reads
         )
         return _function("latch", "t, y, p, w", [*body, "return w"])
+
+    def simplified_start(self, mode: Mode) -> list[str]:
+        """Solve the blocks with each ``homotopy`` as its ``simplified``, and keep the guesses.
+
+        ``homotopy(actual, simplified)`` names the solution the start has to be on when the
+        actual equations have several (a Schmitt trigger with ``simplified = vns`` starts at
+        the lower limit). The simplified solution becomes the starting guess of each Newton
+        block, and the actual equations are then solved from it. Nothing is emitted for a
+        model without ``homotopy``.
+        """
+        simple = [_simplified_block(block) for block in mode.blocks]
+        if simple == list(mode.blocks):
+            return []
+        held, self.held = self.held, {}
+        try:
+            lines = self.unpack(mode)
+            for block, actual in zip(simple, mode.blocks, strict=True):
+                lines.extend(self.solve(block))
+                if iterated(actual):
+                    lines.extend(f"w[{self.slots[u]}] = {self.symbols[u]}" for u in actual.unknowns)
+        finally:
+            self.held = held
+        return lines
 
     def remember(self) -> str:
         """Store each ``pre(x)`` slot from the values after an event, relations held.
@@ -1938,6 +2147,11 @@ class Emitter:
                     terminates=_terminating(branch.body)[0],
                     message=_terminating(branch.body)[1],
                     at=self.time_event(branch.condition),
+                    rate=(
+                        None
+                        if self.time_event(branch.condition) is not None
+                        else self.time_rate(branch.condition)
+                    ),
                 ),
                 body=branch.body,
             )
@@ -1951,6 +2165,7 @@ class Emitter:
                     unparse_expr(_named_back(relation, self.system.aliases)),
                     0.0,
                     self.holding(position),
+                    rate=self.time_rate(relation),
                 ),
             )
             for position, relation in enumerate(self.watched)
@@ -1971,6 +2186,27 @@ class Emitter:
         if name not in self.system or self.system[name].variability != "discrete":
             return None
         return self.slots.get(name)
+
+    def time_rate(self, condition: ir.Expr) -> float | None:
+        """`Trigger.rate` of ``condition``: None unless only ``time`` moves it between events."""
+        if not isinstance(condition, ir.Binary) or condition.op not in {"<", "<=", ">", ">="}:
+            return None
+        if _calls(condition) - {"pre"}:
+            # ``mod(time, T) < w`` differentiates to a constant and is not a line: it jumps.
+            return None
+        for name in names(condition):
+            if name == "time":
+                continue
+            if name not in self.system or self.system[name].variability not in {
+                "parameter",
+                "constant",
+                "discrete",
+            }:
+                return None
+        slope = simplify(d_dx(_indicator(condition), "time"))
+        if isinstance(slope, (ir.RealLiteral, ir.IntLiteral)) and slope.value:
+            return float(slope.value)
+        return None
 
     def switches(self) -> list[_Event]:
         """One crossing per ordered pair of state sets: leave this one for that one.
@@ -2260,6 +2496,15 @@ class Emitter:
             previous=tuple(self.slots[name] for name in self.pre_reads),
             workspace=len(self.observed) + len(self.watched) + (0 if self.switching is None else 1),
             switching=self.switching,
+            guesses=tuple(
+                dict.fromkeys(
+                    self.slots[unknown]
+                    for mode in self.system.modes
+                    for block in mode.blocks
+                    if iterated(block)
+                    for unknown in block.unknowns
+                )
+            ),
             sparsity=self.system.mode.sparsity,
             sensitivity=self.sensitivity,
         )

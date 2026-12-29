@@ -7,8 +7,22 @@ All notable changes to this project are documented here. Versions follow
 ## Unreleased
 
 - `scripts/agree.py` compares the simulating Modelica Standard Library examples with the
-  published reference results: 96 of 107 agree within 0.002 of the signal's range. The docs list
-  the 11 that differ.
+  published reference results: 105 of 107 agree within 0.002 of the signal's range. The docs list
+  the 2 that differ.
+- On SciPy, a signal source changes at its exact instant: a step ends where a relation or a
+  `when` that reads only `time`, parameters and discrete variables changes. Before, the instant
+  was searched inside a step that had passed it, and a trapezoid's corner could be 1e-9 s late.
+- On SciPy, events at one instant leave no stale value: a pulse width modulator that compares a
+  signal with a triangle or a sawtooth switches once at the start of a period, and a `Timer`
+  starts when its input becomes true at the root of another relation. Before, the switch could
+  stay wrong for part of the period.
+- On SciPy, an algebraic loop with several solutions (a Schmitt trigger) stays on the solution
+  the trajectory is on, moves to the other one where the first ends, and starts on the solution
+  that `homotopy(actual, simplified)` names. Before, every row had the solution of the end of the
+  run.
+- On SciPy, an algebraic loop of several unknowns through a limiter is solved
+  (`IdealizedOpAmpLimited` with supply pins and a ground that is not connected). Before, the
+  result was a point on one of the limits that is not a solution.
 - A redeclared component keeps the modifiers of the declaration it replaces when that declaration
   has no `constrainedby`. `TrapezoidVoltage` and the other sources built on `VoltageSource` use
   their `offset` and `startTime` now; before, both were 0.

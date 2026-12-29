@@ -67,6 +67,13 @@ due at the step's start fires there. At one instant the event iteration also fir
 time event that is due, then every stale latch. SciPy does the same: `_next_time` ends the
 segment, and `_stale` reports a due time event first.
 
+SciPy has rules the engine does not have yet. It ends a step at the instant of any relation or
+`when` that reads only `time`, parameters and discrete variables (`Trigger.rate`), it lets a
+relation act again at an instant where a later event moved its input, and it keeps the Newton
+guess of the last accepted step. The issue
+[The engine lacks the event and Newton rules](../issues/29-12-2026-the-engine-lacks-the-event-and-newton-rules-that-made-9-examples.md)
+lists them with their tests.
+
 ## Parallel runs
 
 `md_vm_run_many` integrates many parameter vectors. It starts `threads` threads (0: one per

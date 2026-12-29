@@ -45,7 +45,7 @@ text carries an `experiment` annotation, named by its path —
 
 ### 2026-12-29, agreement with the Standard Library reference results
 
-96 of the 107 compared examples agree with the reference results. Run it with:
+105 of the 107 compared examples agree with the reference results. Run it with:
 
 ```bash
 uv run python scripts/reach.py
@@ -53,12 +53,12 @@ uv run python scripts/agree.py
 ```
 
 The first command lists the examples that simulate (`reach.json`). The second compares each one
-and writes `agree.json`. It takes 4 minutes with 3 worker processes.
+and writes `agree.json`. It takes 3 minutes with 3 worker processes.
 
 | verdict | examples | meaning |
 | ------- | -------: | ------- |
-| agrees | 96 | every reference signal is within the tolerance |
-| differs | 11 | at least one signal is outside the tolerance |
+| agrees | 105 | every reference signal is within the tolerance |
+| differs | 2 | at least one signal is outside the tolerance |
 | no reference | 12 | the repository has no CSV file with this name |
 | does not simulate | 0 | |
 
@@ -100,26 +100,34 @@ of its 35 differing examples. 16 more examples simulate since then: 14 agree, 2 
 
 Table: What moved 26 examples from "differs" to "agrees". The tolerance and the comparison did not change.
 
-The 11 examples that differ, with the signal that is farthest from the reference. The deviation
+The second run of the same day had 96 of 107. Six more changes moved 9 of its 11 differing
+examples. All six are on SciPy; the engine does not have them yet
+([issue](../issues/29-12-2026-the-engine-lacks-the-event-and-newton-rules-that-made-9-examples.md)).
+
+| change | examples |
+| ------ | -------- |
+| A step ends at the instant of a relation or a `when` that reads only `time`, parameters and discrete variables | `Differentiator`, `ChopperStepDown_R`, `ChopperStepUp_R` |
+| At one instant the relations on time are decided first | `HBridge_TrianglePWM_RL` |
+| A relation acts again at an instant where a later `when` moved its input | `PolyphaseTwoLevel_R` |
+| A `when` with the same root as the relation that SciPy reported fires with it | `ThyristorCenterTapmPulse_RLV` |
+| An algebraic loop with several solutions keeps the solution of the last accepted step, and starts on the one `homotopy` names | `SignalGenerator` |
+| A Newton loop of several unknowns in a cycle of two points is searched on the line between them | `DifferentialAmplifier` |
+
+Table: What moved 8 examples from "differs" to "agrees". `NandGate` agrees too; which change moved it is not isolated.
+
+The 2 examples that differ, with the signal that is farthest from the reference. The deviation
 is in units of the signal's range, so 1 is the whole range and the tolerance is 0.002.
 
 | example | signal | deviation | cause |
 | ------- | ------ | --------: | ----- |
-| `Mechanics.Translational.Examples.PreLoad` | `friction.v_rel` | 13.8 | not read |
-| `Electrical.Analog.Examples.OpAmps.DifferentialAmplifier` | `rootMeanSquare.mean.x` | 13.1 | not read; the loop has 3 unknowns |
-| `Electrical.PowerConverters.Examples.DCDC.HBridge.HBridge_TrianglePWM_RL` | `meanVoltage.y` | 1.69 | not read |
-| `Electrical.PowerConverters.Examples.DCAC.PolyphaseTwoLevel.PolyphaseTwoLevel_R` | `fundamentalWaveCurrent[2].mean1.y` | 1.07 | not read; simulates since this run |
-| `Electrical.Analog.Examples.OpAmps.Multivibrator` | `opAmp.out.v` | 1 | a loop with three solutions |
-| `Electrical.PowerConverters.Examples.ACDC.RectifierCenterTapmPulse.ThyristorCenterTapmPulse_RLV` | `rectifier.thyristor.idealThyristor[3].off` | 1 | not read; simulates since this run |
-| `Electrical.PowerConverters.Examples.DCDC.ChopperStepDown.ChopperStepDown_R` | `chopperStepDown.vDC2` | 1 | a pulse of 1e-12 s at 0.025 s |
-| `Electrical.Analog.Examples.NandGate` | `Nand.C7.v` | 0.878 | not read |
-| `Electrical.PowerConverters.Examples.DCDC.ChopperStepUp.ChopperStepUp_R` | `chopperStepUp.vDC1` | 0.762 | a pulse of 1e-12 s at 0.025 s |
-| `Electrical.Analog.Examples.OpAmps.Differentiator` | `der_.opAmp.out.v` | 0.5 | the state at a time event |
-| `Electrical.Analog.Examples.OpAmps.SignalGenerator` | `opAmp1.out.v` | 0.5 | a loop with three solutions |
+| `Mechanics.Translational.Examples.PreLoad` | `friction.v_rel` | 13.8 | the reference has no sample between 1.75e-7 s and 7.7e-4 s, where the signal turns |
+| `Electrical.Analog.Examples.OpAmps.Multivibrator` | `c.v` | 0.0041 | the reference has one sample every 0.5 ms and none where `c.v` turns |
 
-The issue
+Both runs equal the reference at the reference's own instants. The issue
+[2 examples differ because the reference has no sample where the signal turns](../issues/29-12-2026-2-examples-differ-from-the-reference-because-the-reference-has-no-sample.md)
+has the numbers. The issue
 [35 of 91 Standard Library examples differ](../issues/29-12-2026-35-of-91-standard-library-examples-differ-from-the-reference-results.md)
-has what was measured for each one.
+has what was measured for each of the others.
 
 ### 2026-11-15, after implicit initial equations, nested connectors and extends modifiers
 

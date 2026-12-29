@@ -37,3 +37,26 @@ Three causes, from reading `src/modelica/sim/solve.py` and `emit.py`, not measur
 `Multivibrator` and `SignalGenerator` agree in `scripts/agree.py`. A test with a Schmitt trigger
 asserts that the reported output is the one the integration used, and that it starts at the
 solution `homotopy` names.
+
+## Result
+Measured on SciPy, 2026-12-29, after the fix.
+
+- `SignalGenerator` agrees: the worst deviation is 0.00017.
+- `Multivibrator`: `opAmp.out.v` agrees (deviation 0). The output switches at `c.v` = -7.499 and
+  7.499, at 0.034478 s and then every 0.049992 s. `c.v` differs by 0.0041 because the reference
+  has no sample at the turn:
+  [issue](29-12-2026-2-examples-differ-from-the-reference-because-the-reference-has-no-sample.md).
+- `tests/test_schmitt_trigger.py` asserts the start that `homotopy` names, the switch at the
+  threshold, and that each row reports the output the integration used.
+
+What changed, in `src/modelica/sim/solve.py` and `emit.py`:
+
+- `Code.guesses` lists the workspace slots of the Newton guesses. `_Run.anchor` holds their
+  values at the last accepted step. Every derivative, Jacobian and root search starts from it.
+- `_Run._follow` moves the anchor along each accepted step, through two points inside it.
+- `_Run._observe` starts each row from the guesses of the last accepted step before it.
+- `Emitter.simplified_start` solves the blocks with `homotopy` as its `simplified` first.
+- A scalar Newton block whose residuals all have one sign searches outward for a sign change.
+
+The engine does not have this:
+[issue](29-12-2026-the-engine-lacks-the-event-and-newton-rules-that-made-9-examples.md).
