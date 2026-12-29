@@ -1736,10 +1736,12 @@ class Emitter:
             ]
             free = [pair for pair in candidates if not system[pair[0]].fixed]
             if len(free) != 1:
+                reads = ", ".join(name for name, _ in free) or "none"
                 raise EmitError(
                     f"{system.name}: this initial equation is not an explicit value for a state"
                     f" or a discrete variable, and it does not solve for exactly one free state:"
                     f" {unparse_expr(equation.lhs)} = {unparse_expr(equation.rhs)}"
+                    f" (free states it reads: {reads})"
                 )
             targets.add(free[0][0])
             solved.append(free[0])

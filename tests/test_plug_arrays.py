@@ -364,3 +364,71 @@ def test_a_component_reads_a_parameter_of_a_record_declared_below_it() -> None:
     assert "ports.cage.p.v" not in {v.name for v in _flat(PORTS + body).variables}
     kept = body.replace("data(useCage = false)", "data")
     assert "ports.cage.p.v" in {v.name for v in _flat(PORTS + kept).variables}
+
+
+POWER = """\
+function activePower
+  input Real v[m];
+  input Real i[m];
+  output Real p;
+protected
+  constant Integer m = 3;
+  Real v_[2];
+  Real i_[2];
+algorithm
+  v_ := zeros(2);
+  i_ := zeros(2);
+  for k in 1:m loop
+    v_ := v_ + 2 / m * {+cos(k - 1), +sin(k - 1)} * v[k];
+    i_ := i_ + 2 / m * {+cos(k - 1), +sin(k - 1)} * i[k];
+  end for;
+  p := m / 2 * (+v_[1] * i_[1] + v_[2] * i_[2]);
+end activePower;
+model M
+  Real v[3] = {1, 2, 3};
+  Real i[3] = {3, 2, 1};
+  Real p = activePower(v, i);
+end M;
+"""
+
+
+def test_a_function_that_adds_to_an_array_in_a_loop_gives_its_elements() -> None:
+    result = simulate(causalize(flatten(parse(POWER), "M")), stop=1.0)
+    v, i = [1.0, 2.0, 3.0], [3.0, 2.0, 1.0]
+    phasor = [
+        [2 / 3 * sum(f(k) * x[k] for k in range(3)) for f in (math.cos, math.sin)] for x in (v, i)
+    ]
+    expected = 1.5 * (phasor[0][0] * phasor[1][0] + phasor[0][1] * phasor[1][1])
+    assert result["p"][-1] == pytest.approx(expected)
+
+
+def test_a_modification_that_sums_over_components_declared_below_it_adds_every_element() -> None:
+    flat = _flat(
+        "record Balance\n  Real loss;\nend Balance;\n"
+        "model M\n  Balance balance(loss = sum(resistor.loss));\n  Resistor resistor[2];\nend M;\n"
+    )
+    total = ir.Binary("+", ir.Ref(("resistor[1]", "loss")), ir.Ref(("resistor[2]", "loss")))
+    assert ir.Equal(ir.Ref(("balance", "loss")), total) in flat.equations
+
+
+def test_connecting_two_connectors_skips_a_part_that_its_condition_removed() -> None:
+    flat = _flat(
+        "connector Port\n  parameter Boolean useCage = true;\n  Pin stator;\n"
+        "  Pin cage if useCage;\nend Port;\n"
+        "model M\n  Port a(useCage = false);\n  Port b(useCage = false);\n"
+        "equation\n  connect(a, b);\nend M;\n"
+    )
+    assert not [e for e in flat.equations if "cage" in repr(e)]
+    assert ir.Equal(ir.Ref(("a", "stator", "v")), ir.Ref(("b", "stator", "v"))) in flat.equations
+
+
+def test_an_extends_clause_that_binds_to_a_component_declared_below_is_read_as_an_equation() -> (
+    None
+):
+    flat = _flat(
+        "model Gap\n  Real i[2];\nequation\n  i = {time, 2 * time};\nend Gap;\n"
+        "model Base\n  Real idq[2];\nend Base;\n"
+        "model M\n  extends Base(final idq = gap.i);\n  Gap gap;\nend M;\n"
+    )
+    for k in (1, 2):
+        assert ir.Equal(ir.Ref((f"idq[{k}]",)), ir.Ref(("gap", f"i[{k}]"))) in flat.equations

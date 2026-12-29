@@ -311,25 +311,38 @@ class Effective:
 
 def _binding_on_later_member(
     member: Member, outer: ir.Modification, later: frozenset[str]
-) -> ir.Expr | None:
-    """The declared binding of a variable, when it reads a member declared after it.
+) -> tuple[ir.Expr, Scope] | None:
+    """The binding of a variable and the scope that wrote it, when it reads a later member.
 
-    ``later`` holds the names of the members the class has not declared yet. Returns None
-    for a parameter or a constant, for a component of a class other than a ``type``, and
-    when a modification from an ``extends`` clause or from outside replaces the binding.
+    The binding is the one an ``extends`` clause writes (the last such clause decides) or
+    else the declared one. ``later`` holds the names of the members the class has not
+    declared yet. Returns None for a parameter or a constant, for a component of a class
+    other than a ``type``, and when a modification from outside replaces the binding.
     """
     component = member.component
-    value = component.modification.value
-    if value is None or component.variability in {"parameter", "constant"}:
+    if component.variability in {"parameter", "constant"} or outer.value is not None:
         return None
-    if outer.value is not None or any(mod.modification.value is not None for mod in member.mods):
+    written = [(component.modification.value, member.scope)]
+    written += [(mod.modification.value, mod.scope) for mod in member.mods]
+    value, scope = next(((v, s) for v, s in reversed(written) if v is not None), (None, None))
+    if value is None or scope is None:
         return None
     if not {name.split(".", 1)[0] for name in names(value)} & later:
         return None
     resolved = member.scope.resolve(component.type_name)
     if isinstance(resolved, Found) and resolved.cls.restriction != "type":
         return None
-    return value
+    return value, scope
+
+
+def _without_binding(member: Member) -> Member:
+    """``member`` with no binding of its own and none from an ``extends`` clause."""
+    component = member.component
+    stripped = replace(component, modification=replace(component.modification, value=None))
+    mods = tuple(
+        replace(mod, modification=replace(mod.modification, value=None)) for mod in member.mods
+    )
+    return replace(member, component=stripped, mods=mods)
 
 
 def _same_declaration(a: ir.Component, b: ir.Component) -> bool:
@@ -2183,6 +2196,24 @@ def _constant_indices(
     return tuple(result)
 
 
+def _read_subscript(
+    node: ir.Subscript, name: str, environment: Mapping[str, ir.Expr]
+) -> ir.Expr | None:
+    """What ``name[k]`` is worth in a function body, or None when the body does not say."""
+    known = _constant_indices(node.indices, environment)
+    if known is not None and (key := _element_key(name, known)) in environment:
+        return environment[key]
+    bound = environment.get(name)
+    # An input bound to an array literal (`state1({f, u1}, time)`): `u[2]` is `u1`.
+    picked = _array_element(bound, known)
+    if picked is None:
+        picked = _computed_element(bound, known)
+    if picked is None and isinstance(bound, ir.Ref) and not _spread_position(bound):
+        # An input bound to an array of the caller: `v[k]` is that array's element.
+        return ir.Subscript(bound, tuple(_read_elements(i, environment) for i in node.indices))
+    return picked
+
+
 def _read_elements(  # noqa: PLR0911 - one case per node type, as its neighbours have
     node: ir.Expr, environment: Mapping[str, ir.Expr]
 ) -> ir.Expr:
@@ -2193,14 +2224,9 @@ def _read_elements(  # noqa: PLR0911 - one case per node type, as its neighbours
 
     match node:
         case ir.Subscript(base=ir.Ref(parts=(name,)), indices=indices):
-            known = _constant_indices(indices, environment)
-            if known is not None and (key := _element_key(name, known)) in environment:
-                return environment[key]
-            # An input bound to an array literal (`state1({f, u1}, time)`): `u[2]` is `u1`.
-            picked = _array_element(environment.get(name), known)
-            if picked is not None:
-                return picked
-            return ir.Subscript(node.base, tuple(go(i) for i in indices))
+            return _read_subscript(node, name, environment) or ir.Subscript(
+                node.base, tuple(go(i) for i in indices)
+            )
         case ir.Binary(op=op, lhs=lhs, rhs=rhs):
             return ir.Binary(op, go(lhs), go(rhs))
         case ir.Unary(op=op, operand=operand):
@@ -2224,6 +2250,40 @@ def _array_element(value: ir.Expr | None, indices: tuple[int, ...] | None) -> ir
             return None
         value = value.elements[index - 1]
     return value
+
+
+def _literal_constructors(node: ir.Expr) -> ir.Expr:
+    """``node`` with each ``zeros(2)``, ``ones(2)`` or ``fill(v, 2)`` of literal size as its array."""
+    match node:
+        case ir.Call(name="zeros" | "ones" | "fill", args=args) if args:
+            sizes = args[1:] if node.name == "fill" else args
+            if sizes and all(isinstance(size, ir.IntLiteral) for size in sizes):
+                shape = tuple(cast("ir.IntLiteral", size).value for size in sizes)
+                return _shape_constructor(node, shape, ("<function>",), {}) or node
+            return node
+        case ir.Binary(op=op, lhs=lhs, rhs=rhs):
+            return ir.Binary(op, _literal_constructors(lhs), _literal_constructors(rhs))
+        case ir.Unary(op=op, operand=operand):
+            return ir.Unary(op, _literal_constructors(operand))
+        case _:
+            return node
+
+
+def _computed_element(value: ir.Expr | None, indices: tuple[int, ...] | None) -> ir.Expr | None:
+    """The element at ``indices`` of an array a function body computed, or None.
+
+    ``v_ := zeros(2); v_ := v_ + c * {cos(a), sin(a)} * v[k];`` leaves ``v_`` as a sum of
+    arrays, not as an array literal, and ``v_[1]`` is the same sum of the first elements.
+    """
+    if value is None or indices is None or isinstance(value, (ir.Array, ir.Ref)):
+        return None
+    expanded = _literal_constructors(value)
+    try:
+        if len(_infer_shape(expanded, {})) != len(indices):
+            return None
+        return _element(expanded, indices, {})
+    except (FlattenError, IndexError):
+        return None
 
 
 def _assembled(name: str, environment: Mapping[str, ir.Expr]) -> ir.Expr | None:
@@ -2895,18 +2955,23 @@ class _Flattener:
         # Weakest first, as `_merged` takes them: the declaration, then each `extends` clause.
         written = [(member.component.modification, member.scope)]
         written += [(mod.modification, mod.scope) for mod in member.mods]
-        value = entry.value
+        # The strongest binding that is written decides. When it cannot be read yet, a weaker
+        # binding or the `start` value would be a different number, so there is no early value.
+        if entry.value is not None:
+            return entry.value
         for modification, scope in reversed(written):
-            if value is None:
-                value = self._early_value(modification.value, scope, prefix, local)
-        if value is not None or member.component.variability != "parameter":
-            return value
-        value = entry.entries.get("start", ir.EMPTY).value
+            if modification.value is not None:
+                return self._early_value(modification.value, scope, prefix, local)
+        if member.component.variability != "parameter":
+            return None
+        start = entry.entries.get("start", ir.EMPTY).value
+        if start is not None:
+            return start
         for modification, scope in reversed(written):
-            if value is None:
-                start = modification.entries.get("start", ir.EMPTY).value
-                value = self._early_value(start, scope, prefix, local)
-        return value
+            start = modification.entries.get("start", ir.EMPTY).value
+            if start is not None:
+                return self._early_value(start, scope, prefix, local)
+        return None
 
     def _early_value(
         self, value: ir.Expr | None, scope: Scope, prefix: _Path, local: frozenset[str]
@@ -3028,14 +3093,12 @@ class _Flattener:
                 continue
             entry = outer.entries.get(name, ir.EMPTY)
             binding = _binding_on_later_member(member, entry, local - declared)
+            placed = member
             if binding is not None:
                 # `Real is[m] = plug_sp.pin.i` above the declaration of `plug_sp`: the binding
                 # is an equation, read below once every member of the class exists.
-                late.append((ir.Equal(ir.Ref((name,)), binding), member.scope))
-                stripped = replace(member.component.modification, value=None)
-                placed = replace(member, component=replace(member.component, modification=stripped))
-            else:
-                placed = member
+                late.append((ir.Equal(ir.Ref((name,)), binding[0]), binding[1]))
+                placed = _without_binding(member)
             try:
                 self._component(
                     placed,
@@ -3438,7 +3501,7 @@ class _Flattener:
         if folded_binding is not None and "size" in _call_names(folded_binding):
             # `parameter Integer M = size(A, 1)` reads a shape, so it is resolved to the literal
             # here, before the value is recorded for a later dimension to use (#3).
-            folded_binding = self._constructors(folded_binding)
+            folded_binding = self._sized(folded_binding, name, component.span)
         if folded_binding is not None:
             folded_binding = _resolve_subscripts(folded_binding, self.values)
         binding = (
@@ -3488,6 +3551,14 @@ class _Flattener:
             self.equations.append(ir.Equal(ir.Ref(path), binding))
 
     # -- equations --------------------------------------------------------------------
+
+    def _sized(self, binding: ir.Expr, name: str, where: ir.Span | None) -> ir.Expr:
+        """``binding`` with each ``size(a, k)`` as its number; a failure names the variable."""
+        try:
+            return self._constructors(binding)
+        except FlattenError as failure:
+            message = _located(f"the binding of {name!r}: {failure}", where)
+            raise FlattenError(message) from None
 
     def _results(  # noqa: PLR0913, PLR0917 -- the targets, the call, and what a name needs
         self,
@@ -4083,6 +4154,37 @@ class _Flattener:
             out.extend(inner)
         return tuple(out)
 
+    def fold_late_reductions(self) -> None:
+        """Fold each ``sum(r1.resistor.LossPower)`` that was read before ``r1`` was declared.
+
+        A modification is given flat names where its component is declared. An array of
+        components declared below that component has no shape yet, so the reduction over
+        it stays a call. With every member declared, the reference is one per element.
+        """
+
+        def late(node: ir.Expr) -> ir.Expr:  # noqa: PLR0911 - one case per node type
+            match node:
+                case ir.Call(name="sum" | "product" | "min" | "max", args=(ir.Ref() as ref,)):
+                    spread = _over_component_arrays(ref, 1)
+                    if spread is ref:
+                        return node
+                    return _fold_reductions(ir.Call(node.name, (spread,)), self.shapes)
+                case ir.Call(name=name, args=args, named=named):
+                    return ir.Call(name, tuple(late(a) for a in args), named)
+                case ir.Binary(op=op, lhs=lhs, rhs=rhs):
+                    return ir.Binary(op, late(lhs), late(rhs))
+                case ir.Unary(op=op, operand=operand):
+                    return ir.Unary(op, late(operand))
+                case ir.IfExpr(condition=condition, then=then, otherwise=otherwise):
+                    return ir.IfExpr(late(condition), late(then), late(otherwise))
+                case _:
+                    return node
+
+        reductions = {"sum", "product", "min", "max"}
+        for position, equation in enumerate(self.equations):
+            if reductions & (_call_names(equation.lhs) | _call_names(equation.rhs)):
+                self.equations[position] = ir.Equal(late(equation.lhs), late(equation.rhs))
+
     def resolve_deferred_ifs(self) -> None:
         """Resolve the if-equations held because a parameter in their condition was not yet known.
 
@@ -4247,6 +4349,10 @@ class _Flattener:
             if member.component.variability in {"parameter", "constant"}:
                 # `parameter Integer m` in a plug is a value of each instance, not a variable
                 # a connection sets: an equation `a.m = b.m` would have nothing to compute.
+                continue
+            if path is not None and (*path, name) in self.disabled:
+                # `HeatPort heatPortRotorWinding if useDamperCage` with the condition false:
+                # the connector has no variables, so a connection of its parent skips it.
                 continue
             resolved = member.scope.resolve(member.component.type_name)
             shape = None if path is None else self.shapes.get((*path, name))
@@ -4799,6 +4905,7 @@ def flatten(program: ir.Program, model: str) -> FlatModel:
     shapes_token = _SHAPES.set(flattener.shapes)
     try:
         flattener.instantiate(found, scope, (), ir.EMPTY, "continuous")
+        flattener.fold_late_reductions()
         flattener.resolve_deferred_ifs()
         flattener.fold_known_ifs()
         flattener.expand_connections()

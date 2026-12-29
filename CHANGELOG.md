@@ -11,7 +11,11 @@ All notable changes to this project are documented here. Versions follow
   parameter given to an array of components (`resistor[m](R = R)`) are read element by element.
 - A parameter may be declared after the component, the array shape or the binding that reads it.
 - A condition may compare a String parameter: `Star star if terminalConnection <> "D"`.
-- A function may bind a local to the locals above it and to `size(x, 1)` of its argument.
+- A function may bind a local to the locals above it and to `size(x, 1)` of its argument, and
+  may add to an array in a loop and read one element after it (`v_ := v_ + ...; p := v_[1]`).
+- A connection of two connectors skips a part that its condition removed
+  (`HeatPort heatPortRotorWinding if useDamperCage`).
+- An initial equation that cannot be solved names the free states it reads.
 - A shape, a condition or a subscript that cannot be evaluated names its source line.
 - An engine run whose output does not fit the first buffer is no longer integrated twice. A run with
   many events on a coarse grid takes about half the time.
