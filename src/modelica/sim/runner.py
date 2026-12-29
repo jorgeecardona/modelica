@@ -7,14 +7,17 @@ reads the rows, events and counters back. `engine` uses both.
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import platform
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
+from modelica.sim.diagnose import failure
 from modelica.sim.result import Event, Result
 from modelica.sim.solve import SimulationError
 
@@ -30,11 +33,12 @@ __all__ = ["Run", "assemble", "default_cache", "drive", "rows_for", "suffix", "t
 
 #: What the driver's status means, by the constants `rust_radau.STEP` declares.
 STATUS = {
-    1: "the required step size fell below the spacing between numbers",
-    2: "the Newton iteration did not converge",
-    3: "the model is chattering: events stopped carrying the run forward",
+    1: "the step the tolerance asks for is smaller than the spacing between numbers",
+    2: "the solver cannot take a step, because the Newton iteration of the step does not converge",
+    3: "the model is chattering: events fire again and again at one instant",
     4: "the model reached a terminate() and the run stopped there",
 }
+_CHATTERING = 3
 
 
 def default_cache() -> Path:
@@ -161,8 +165,13 @@ def assemble(  # noqa: PLR0913 - what one run wrote
     observed: Sequence[str],
     grid: NDArray[np.float64],
     every: bool,
+    start: tuple[float, NDArray[np.float64]] | None = None,
 ) -> Run:
-    """Read one run's buffers into a `Run`; raise `SimulationError` on a failed status."""
+    """Read one run's buffers into a `Run`; raise `SimulationError` on a failed status.
+
+    ``start`` is the start time and the workspace the run started from. The message of a
+    failed run reads it to examine the initial equations (`diagnose.failure`).
+    """
     t_out, out, obs = rows
     ev_out, ev_idx = found
     ev_cap = len(ev_out)
@@ -172,7 +181,37 @@ def assemble(  # noqa: PLR0913 - what one run wrote
     _TERMINATED = 4  # noqa: N806 - a status code, matching rust_radau's constant
     if status not in (0, _TERMINATED):
         reason = STATUS.get(status, f"status {status}")
-        message = f"{system.name}: the Rust run stopped at t = {counters[7]:.12g}: {reason}"
+        kept = min(int(counters[6]), ev_cap)
+        if status == _CHATTERING and kept:
+            tally = Counter(str(events[int(index)]) for index in ev_idx[max(0, kept - 100) : kept])
+            reason += ". What fired last: " + ", ".join(
+                f"{cause!r} x{count}" for cause, count in tally.most_common(4)
+            )
+        # A switch of the state selection changes which variables the rows hold.
+        mode = system.modes[0]
+        for index in ev_idx[:kept]:
+            switch = events[int(index)].switch
+            if switch is not None:
+                mode = system.modes[switch]
+        states = mode.states
+        last = None
+        # The step that failed can leave rows where a state is not finite: the row before
+        # them is the last point the equations can be examined at.
+        for row in range(min(rows_written, len(t_out)) - 1, -1, -1):
+            point = dict(zip(observed, map(float, obs[row * nobs : (row + 1) * nobs]), strict=True))
+            # A state is also an observed variable: the value the solver holds is the one kept.
+            point.update(zip(states, map(float, out[row * n : (row + 1) * n]), strict=True))
+            last = last or (float(t_out[row]), point)
+            if all(math.isfinite(point[state]) for state in states):
+                last = (float(t_out[row]), point)
+                break
+        began = None
+        if start is not None:
+            began = (
+                start[0],
+                dict(zip(observed, map(float, start[1][: len(observed)]), strict=True)),
+            )
+        message = failure(system, reason, float(counters[7]), last=last, start=began, mode=mode)
         raise SimulationError(message)
     # A terminate() is a clean early stop, not a failure: the run is defined only up to the
     # instant it fired, and the fixed sample grid was filled only that far. Keep the grid
@@ -314,4 +353,5 @@ def drive(  # noqa: PLR0913 - the knobs of `simulate`, plus the entry point
         observed=observed,
         grid=grid,
         every=every,
+        start=(t0, w0),
     )

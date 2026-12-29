@@ -43,6 +43,57 @@ text carries an `experiment` annotation, named by its path —
 
 ## The measurements, newest first
 
+### 2026-12-29, the electrical examples on the engine
+
+113 of the 145 examples simulate on the engine. Before this change 106 did. Run it with:
+
+```bash
+uv run python scripts/reach.py --electrical --backend engine --workers 3
+```
+
+| package | simulate before | simulate now | of |
+| ------- | --------------: | -----------: | -: |
+| Analog | 43 | 43 | 55 |
+| Machines | 24 | 31 | 43 |
+| PowerConverters | 39 | 39 | 47 |
+| all three | 106 | 113 | 145 |
+
+Table: Examples that simulate on the engine, 3 worker processes, 120 s to simulate.
+
+What changed: an equation of an algebraic loop is not solved for an unknown whose coefficient
+is a parameter with the value 0. `DCEE_Start` has a stray inductance of 0, and the synchronous
+machines have an off-diagonal air gap inductance of 0. 7 machine examples start now.
+
+The 32 examples that do not simulate:
+
+| examples | what happens | the message names |
+| -------: | ------------ | ----------------- |
+| 26 | a construct is refused | the construct and `file.mo:line:column` |
+| 4 | the solver stops | what stopped it, and the equations with `file.mo:line:column` |
+| 2 | a stage reaches the time limit of the measurement | the stage and the limit |
+
+Table: The 32 examples that do not simulate on the engine. Before this change the messages of
+11 solver stops named no equation.
+
+The 4 examples where the solver stops:
+
+- `Analog.Examples.DemonstrateLightning`: the Newton iteration on the 5 initial equations of
+  `LightningImpulse` does not converge. The message names them (`LightningImpulse.mo:32`).
+- `Analog.Examples.HeatingNPN_NORGate` and `HeatingPNP_NORGate`: every capacitance is 0
+  (`CapVal = 0`), so the 14 equations that give `der(C1.v)` are singular. The message names
+  `Capacitor.mo:7` and says the equations do not fix their unknowns.
+- `Machines.Examples.SynchronousMachines.SMPM_NoLoad`: after the run changes its states to
+  `smpm.idq_sr[1]` at t = 0.0063, the 6 equations of the rotation matrix have no finite value.
+  The message names `PartialAirGap.mo:64`.
+
+The 2 examples that reach a time limit are slow, not refused:
+
+- `Machines.Examples.Transformers.Rectifier12pulse` simulates in 328.5 s with no limit.
+- `Analog.Examples.Lines.LightningSegmentedTransmissionLine` takes 86.2 s to causalize (the
+  limit is 60 s). It then stops at the start like `DemonstrateLightning`, with the same message.
+
+Each of the 4 and the 2 has an issue in `docs/issues/`, filed 29-12-2026.
+
 ### 2026-12-29, the electrical examples: Analog, Machines and PowerConverters
 
 99 of the 145 examples simulate. Before this change 83 did. Run it with:

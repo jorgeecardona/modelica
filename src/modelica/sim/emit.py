@@ -1005,6 +1005,10 @@ class Code:
     """`modelica.ir.system.Mode.sparsity` for the chosen mode, carried so a caller holding
     only a `Code` can build the sparse structure ``jacobian_sparse`` fills."""
 
+    start_blocks: tuple[Block, ...] = field(default=(), compare=False, repr=False)
+    """The blocks ``initial`` solves the initial equations with (`Emitter.start`), kept so
+    a start that is not solved can name their equations (`modelica.sim.diagnose`)."""
+
     def __str__(self) -> str:
         return self.source
 
@@ -1977,12 +1981,23 @@ class Emitter:
                 self.started = self._solved_start()
         return self.started
 
-    def _solved_start(self) -> tuple[tuple[Block, ...], list[tuple[str, ir.Expr]]]:
+    def _solved_start(self) -> tuple[tuple[Block, ...], list[tuple[str, ir.Expr]]]:  # noqa: C901 - one case per kind of initial equation
         system = self.system
         states = set(system.states)
         held = (set(self.remembered) - states) | set(self.pre_reads)
         discrete: list[tuple[str, ir.Expr]] = []
         required: list[ir.Equal] = []
+        explicit: dict[str, ir.Equal] = {}
+
+        def solved_with_the_others(equation: ir.Equal) -> None:
+            required.append(
+                ir.Equal(
+                    _pre_as_start(equation.lhs, system),
+                    _pre_as_start(equation.rhs, system),
+                    equation.span,
+                )
+            )
+
         for equation in system.initial_equations:
             match equation:
                 case ir.Equal(lhs=ir.Call(name="pre", args=(ir.Ref() as target,)), rhs=value) if (
@@ -1993,16 +2008,22 @@ class Emitter:
                     target.name in self.remembered and target.name not in states
                 ):
                     discrete.append((target.name, _pre_as_start(value, system)))
+                    if system[target.name].fixed is False:
+                        explicit.setdefault(target.name, equation)
                 case _:
-                    required.append(
-                        ir.Equal(
-                            _pre_as_start(equation.lhs, system),
-                            _pre_as_start(equation.rhs, system),
-                            equation.span,
-                        )
-                    )
+                    solved_with_the_others(equation)
+        # `eta = exp(-T / tau1) - exp(-T / tau2)` (`LightningImpulse`): an explicit value for
+        # a `fixed = false` parameter that another initial equation reads. The blocks are
+        # solved before the explicit values, so it is solved in them, as an unknown.
+        while True:
+            read = {name for e in required for name in (*names(e.lhs), *names(e.rhs))}
+            moved = [name for name in explicit if name in read]
+            if not moved:
+                break
+            for name in moved:
+                solved_with_the_others(explicit.pop(name))
+            discrete = [(name, value) for name, value in discrete if name not in moved]
         set_later = {name for name, _ in discrete}
-        read = {name for e in required for name in (*names(e.lhs), *names(e.rhs))}
         free = {
             v.name
             for v in system.variables
@@ -2675,6 +2696,7 @@ class Emitter:
             ),
             sparsity=self.system.mode.sparsity,
             sensitivity=self.sensitivity,
+            start_blocks=self.start()[0],
         )
 
 

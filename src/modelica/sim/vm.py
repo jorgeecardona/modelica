@@ -358,6 +358,10 @@ class Program:
     The integrator ends a step at the instant of an event with a rate. Empty with no events."""
     guesses: tuple[int, ...] = ()
     """The workspace slots that hold the starting guess of a Newton block (`Code.guesses`)."""
+    start_blocks: tuple[Block, ...] = ()
+    """The blocks ``initial`` solves the initial equations with (`Emitter.start`). Not run
+    by the engine: `modelica.sim.diagnose` reads them to name the equations of a start that
+    is not solved."""
 
 
 @dataclass
@@ -1707,6 +1711,7 @@ def lower(
         order=bandwidth_order(system.modes[0].sparsity),
         times=tuple(at) if any(slot >= 0 for slot in at) else (),
         rates=tuple(_rate(event.trigger) for event in lowering.emitter.events()),
+        start_blocks=lowering.emitter.start()[0],
         guesses=tuple(
             dict.fromkeys(
                 lowering.emitter.slots[unknown]

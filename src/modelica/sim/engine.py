@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import math
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from modelica.sim import vm
+from modelica.sim.diagnose import start_failure, unsolved
 from modelica.sim.result import Result, Stats
 from modelica.sim.runner import (
     _RUN_ARGUMENTS,  # pyright: ignore[reportPrivateUsage] - the same entry point arguments
@@ -329,12 +331,32 @@ def _runs(  # noqa: PLR0913 - the knobs of `simulate`
     """
     program = vm.lower(system)
     loaded = load(program, path)
+    observed = program.layout.observed
+    listed = set(observed)
+    free = [
+        v.name
+        for v in system.variables
+        if v.variability == "discrete" and v.fixed is False and v.name in listed
+    ]
 
     def started(
         parameters: NDArray[np.float64] | None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
         p, y, w = loaded.start(parameters, start)
-        check_start(system.name, program.layout.states, y, start)
+        began = dict(zip(observed, map(float, w[: len(observed)]), strict=True))
+        try:
+            check_start(system.name, program.layout.states, y, start)
+            # A `fixed = false` parameter is solved here and never again: a value that is
+            # not finite would stop the run later, at the first time it is read.
+            lost = [name for name in free if not math.isfinite(began[name])]
+            if lost or unsolved(program.start_blocks, began, start):
+                message = (
+                    f"{system.name}: the equations cannot be solved at the start, t = {start:g}"
+                )
+                raise SimulationError(message)  # noqa: TRY301 - the detail is added below
+        except SimulationError as error:
+            detail = start_failure(system, began, start, solved=True, blocks=program.start_blocks)
+            raise SimulationError(f"{error}.{detail}") from None
         return p, y, w
 
     try:

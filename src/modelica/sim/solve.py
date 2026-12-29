@@ -31,17 +31,18 @@ from scipy.integrate import (  # pyright: ignore[reportMissingTypeStubs]
 
 from modelica import ir
 from modelica.ir.evaluate import EvaluationError, evaluate
+from modelica.sim.diagnose import declared, iterated_at_start, start_failure, unsolved
 from modelica.sim.emit import HELD, EmitError
 from modelica.sim.kernel import Kernel, build
 from modelica.sim.result import Event, Result, Stats
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from collections.abc import Set as AbstractSet
 
     from numpy.typing import NDArray
 
-    from modelica.ir.system import System
+    from modelica.ir.system import Block, System
     from modelica.sim.emit import Code, Trigger
 
 __all__ = ["EngineFallbackWarning", "SimulationError", "simulate"]
@@ -255,19 +256,63 @@ def simulate(  # noqa: PLR0913 - a solver has knobs
         # A block of the model, or of the initial equations, with no unique solution.
         message = (
             f"{kernel.name}: the equations cannot be solved at the start, t = {start:g}:"
-            f" a block of equations is singular there ({error})"
+            f" a block of equations has no unique solution there.{_at_start(model, start)}"
         )
         raise SimulationError(message) from error
-    check_start(kernel.name, kernel.code.states, y, start)
+    code = kernel.code
+    began = dict(zip(code.observed, map(float, w[: len(code.observed)]), strict=True))
+    try:
+        check_start(kernel.name, code.states, y, start)
+        if unsolved(code.start_blocks, began, start):
+            message = f"{kernel.name}: the equations cannot be solved at the start, t = {start:g}"
+            raise SimulationError(message)  # noqa: TRY301 - the detail is added below
+    except SimulationError as error:
+        detail = _at_start(model, start, began, code.start_blocks)
+        raise SimulationError(f"{error}.{detail}") from None
     plan = _Run(kernel, p, w, tolerance, absolute if absolute is not None else tolerance, method)
     plan.max_step = (stop - start) / 100.0
     if grid is not None and len(grid) > 1:
         plan.max_step = min(plan.max_step, float(np.min(np.diff(grid))))
-    result = plan.run(start, stop, y, grid)
+    try:
+        result = plan.run(start, stop, y, grid)
+    except np.linalg.LinAlgError as error:
+        message = _no_unique_solution(kernel.name)
+        raise SimulationError(message) from error
     # A `System` carries the model's asserts; a pre-built `Code`/`Kernel` does not expose them,
     # so `getattr` leaves those callers unchecked rather than reaching for a field they lack.
     _check_asserts(result, getattr(model, "asserts", ()))
     return result
+
+
+def _no_unique_solution(name: str, t: float | None = None) -> str:
+    """The message for a linear solve of the model that fails during a SciPy run."""
+    when = "at a time of the run" if t is None else f"at t = {t:.12g}"
+    return (
+        f"{name}: the run stopped: a block of equations has no unique solution {when}."
+        " The SciPy backend does not report which block; backend='engine' names its equations"
+    )
+
+
+def _at_start(
+    model: System | Code | Kernel,
+    t: float,
+    began: Mapping[str, float] | None = None,
+    blocks: Sequence[Block] | None = None,
+) -> str:
+    """The block that is wrong at the start, as a sentence, or nothing.
+
+    ``began`` are the variables after the start is solved, with the ``blocks`` of the
+    initial equations. A solve that raised has no values: the declared values (each
+    parameter, each ``start``) then show a block whose coefficients are 0 or not finite,
+    and when none is, the largest block that is solved by iteration is named.
+    """
+    from modelica.ir.system import System as SystemType  # noqa: PLC0415 - runtime check
+
+    if not isinstance(model, SystemType):
+        return ""
+    if began is not None:
+        return start_failure(model, began, t, solved=True, blocks=blocks)
+    return start_failure(model, declared(model), t, solved=False) or iterated_at_start(model)
 
 
 def _on_engine(  # noqa: PLR0913 - the knobs of `simulate`
@@ -756,6 +801,9 @@ class _Run:
             # `ValueError` and not `Exception`: turning every SciPy failure into a
             # `SimulationError` would hide a genuine bug in the source this package generates,
             # and those tracebacks are how such a bug gets found.
+            if isinstance(error, np.linalg.LinAlgError):
+                # A linear solve inside the model, not the root finder.
+                raise SimulationError(_no_unique_solution(self.kernel.name, t)) from error
             raise SimulationError(self._unlocatable(t, y, error)) from error
         if not solution.success:
             message = f"{self.kernel.name}: {solution.message}"

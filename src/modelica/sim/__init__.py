@@ -12,7 +12,7 @@
 
 Experimental modules are imported by module path and are not part of this surface:
 `modelica.sim.emit`, `kernel`, `compare`, `sensitivity`, `fv`, `fem`, `mesh`, `vm`,
-`engine`, `radau`.
+`engine`, `radau`, `diagnose`.
 """
 
 from __future__ import annotations

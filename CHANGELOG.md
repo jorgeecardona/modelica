@@ -6,6 +6,24 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- 113 of the 145 Modelica Standard Library examples of Analog, Machines and PowerConverters
+  simulate on the engine (106 before): Analog 43 of 55, Machines 31 of 43, PowerConverters 39
+  of 47. Each of the 30 that stop has a message with `file.mo:line:column`. 2 more only reach
+  the time limit of the measurement. `docs/ideas/coverage.md` has the list.
+- A run that the solver stops says what stopped it in words, and names the equations with
+  their source line: the block that has no finite value, the block that is singular, or the
+  state that changes fastest. Before, the message was "the Newton iteration did not converge"
+  or "Singular matrix" with no equation.
+- A start that is not solved is an error that names the initial equations. Before, a Newton
+  iteration that did not converge returned its last value and the run went on from it.
+- An algebraic loop simulates when a parameter in it is 0: an equation of the loop is not
+  solved for an unknown whose coefficient is a parameter with the value 0. Before, a DC machine
+  with a stray inductance of 0 divided by it at the start.
+- An initial equation that gives a `fixed = false` parameter explicitly (`eta = ...`) is solved
+  together with the initial equations that read that parameter. Before, they read its `start`
+  value, and the start was wrong with no message.
+- `scripts/reach.py --backend engine` measures on the engine, and lists the examples that only
+  reach a time limit apart from the ones that stop.
 - 99 of the 145 Modelica Standard Library examples of Analog, Machines and PowerConverters
   simulate (83 before): Analog 42 of 55, Machines 22 of 43, PowerConverters 35 of 47. Of the
   46 others, 26 are refused with the construct and its source line. `docs/ideas/coverage.md` has

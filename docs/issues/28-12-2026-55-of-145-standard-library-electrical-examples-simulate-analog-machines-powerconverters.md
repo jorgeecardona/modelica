@@ -45,5 +45,23 @@ singular at the start (4: `SMEE_DOL`, `DemonstrateLightning`, `HeatingNPN_NORGat
 "Singular matrix"), 102 events at one instant (1). These are not unsupported constructs, so
 there is no line to name. They are what is open for MO-4.
 
+Measured again 2026-12-29 on the engine, the default backend of an installed wheel
+(`scripts/reach.py --electrical --backend engine`): 106 of 145 simulate before this change and
+113 after: Analog 43 of 55, Machines 31 of 43, PowerConverters 39 of 47. On the engine 13
+examples stopped with no source line: 10 with "the Newton iteration did not converge", 1 with a
+step size that is too small, 2 at a time limit of the measurement.
+
+- 7 simulate now (`DCEE_Start`, `SMEE_DOL`, `SMEE_Generator`, `SMPM_Braking`, `SMPM_Inverter`,
+  `SMR_DOL`, `SMR_Inverter`): an algebraic loop was solved by a division by a parameter with
+  the value 0.
+- 4 stop with a message that says what stopped the solver and names the equations with
+  `file.mo:line:column`: `DemonstrateLightning`, `HeatingNPN_NORGate`, `HeatingPNP_NORGate`,
+  `SMPM_NoLoad`.
+- 2 only reach a time limit: `Rectifier12pulse` simulates in 328.5 s with no limit, and
+  `LightningSegmentedTransmissionLine` takes 86.2 s to causalize (limit 60 s).
+
+All 30 examples that stop now name a source position. `tests/test_electrical_examples.py` has a
+model for each fix and for each kind of solver stop. `docs/ideas/coverage.md` has the tables.
+
 ## Done
 The reach measurement is run again. Each refusal in the three packages names the construct and its source line. The simulate count goes up with each fix. Split this issue by refusal cause after the new measurement.

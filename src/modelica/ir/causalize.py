@@ -30,6 +30,7 @@ and the matching produces them without being told to.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from itertools import combinations
 from math import comb
@@ -49,6 +50,7 @@ from modelica.ir.derive import (
     neg,
     simplify,
 )
+from modelica.ir.evaluate import EvaluationError, Value, evaluate
 from modelica.ir.flat import FlatVariable
 from modelica.ir.rewrite import (
     contains,
@@ -63,7 +65,7 @@ from modelica.ir.system import ArrayBlock, Block, Mode, System
 from modelica.lang.unparse import unparse_equation
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 
     from modelica.ir.flat import FlatModel
 
@@ -95,6 +97,45 @@ class CausalizationError(Exception):
 
 def _ref(name: str) -> ir.Ref:
     return ir.Ref(tuple(name.split(".")))
+
+
+class _Declared(Mapping[str, Value]):
+    """The declared value of each parameter, evaluated when it is read.
+
+    A parameter may be written in terms of others, so reading one evaluates the ones its
+    binding reads. A name that is not a parameter, has no value, or is read by its own
+    binding raises ``KeyError``.
+    """
+
+    def __init__(self, variables: Mapping[str, FlatVariable], done: dict[str, Value]) -> None:
+        self.variables = variables
+        self.done = done
+        self.active: set[str] = set()
+
+    def __getitem__(self, name: str) -> Value:
+        if name in self.done:
+            return self.done[name]
+        variable = self.variables.get(name)
+        if variable is None or not variable.is_constant or name in self.active:
+            raise KeyError(name)
+        node = variable.binding if variable.binding is not None else variable.start
+        if node is None:
+            raise KeyError(name)
+        self.active.add(name)
+        try:
+            value = evaluate(node, self)
+        except EvaluationError:
+            raise KeyError(name) from None
+        finally:
+            self.active.discard(name)
+        self.done[name] = value
+        return value
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.variables)
+
+    def __len__(self) -> int:
+        return len(self.variables)
 
 
 def _number(node: ir.Expr) -> float | None:
@@ -155,6 +196,8 @@ class _Work:
     # time was more than half of causalizing one -- 1495 rescans of the whole variable table. All
     # of `variables` moves through `declare`/`forget`, so keeping the set here cannot fall behind.
     _constants: set[str] = field(default_factory=set[str])
+    # The declared value of each parameter `worth` has read.
+    _worth: dict[str, Value] = field(default_factory=dict[str, Value])
     _constants_frozen: frozenset[str] | None = field(default=None)
     # `still()`, dropped when a constant or a discrete variable is declared or forgotten.
     _still: frozenset[str] | None = field(default=None)
@@ -212,6 +255,18 @@ class _Work:
             and variable.variability == "continuous"
             and variable.causality != "input"
         )
+
+    def worth(self, node: ir.Expr) -> float | None:
+        """The value of ``node`` at the declared values of the parameters it reads.
+
+        None when ``node`` reads a name that is not a parameter, or a parameter whose value
+        cannot be evaluated here.
+        """
+        try:
+            value = evaluate(node, _Declared(self.variables, self._worth))
+        except (EvaluationError, ArithmeticError, ValueError):
+            return None
+        return float(value) if isinstance(value, (int, float)) else None
 
     def constants(self) -> frozenset[str]:
         if self._constants_frozen is None:
@@ -902,7 +957,10 @@ def _is_relation(node: ir.Expr) -> bool:
 
 
 def _tear(  # noqa: C901 - one greedy loop, and the rule for each assignment in it
-    unknowns: tuple[str, ...], equations: tuple[ir.Equal, ...], constants: frozenset[str]
+    unknowns: tuple[str, ...],
+    equations: tuple[ir.Equal, ...],
+    constants: frozenset[str],
+    worth: Callable[[ir.Expr], float | None] = _number,
 ) -> Block:
     """Split a simultaneous block into the part a solver iterates on and the part that follows.
 
@@ -929,6 +987,11 @@ def _tear(  # noqa: C901 - one greedy loop, and the rule for each assignment in 
     coefficient that reads a variable (``sin(gamma)``, zero where ``gamma`` is 0) can be
     zero at some time of the run, and the assignment would divide by it: the synchronous
     machines of the Standard Library start at such an angle.
+
+    ``worth`` gives the value of a coefficient at the declared values of the parameters. A
+    coefficient that is 0 there is refused too: the stray inductance ``lesigma.L`` of
+    ``DCEE_Start`` and the off-diagonal inductance ``airGap.L[1, 2]`` of ``SMPM_Braking``
+    are parameters with the value 0.
     """
     residuals = {index: residual(equation) for index, equation in enumerate(equations)}
     unused = set(residuals)
@@ -951,6 +1014,8 @@ def _tear(  # noqa: C901 - one greedy loop, and the rule for each assignment in 
                 except DerivativeError:
                     continue
                 if _number(slope) == 0 or not constants.issuperset(names(slope)):
+                    continue
+                if worth(slope) == 0:
                     continue
             if answer is not None:
                 found = (index, reachable[0], answer)
@@ -1047,7 +1112,7 @@ def _blocks(work: _Work, matched: dict[int, str]) -> tuple[Block, ...]:
                 )
             blocks.append(Block(unknowns, equations, assignment, pivot))
             continue
-        blocks.append(_tear(unknowns, equations, constants))
+        blocks.append(_tear(unknowns, equations, constants, work.worth))
     return tuple(blocks)
 
 

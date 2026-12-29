@@ -3,7 +3,9 @@
 The Modelica Standard Library is not read here: ``scripts/reach.py`` does that. Each model
 below has one construct of the Analog, Machines and PowerConverters examples. The first
 group simulates and the value at the start is checked. The second group is refused, and
-the message is checked for the construct and for ``file:line:column``.
+the message is checked for the construct and for ``file:line:column``. The third group is
+not refused: the solver stops, and the message is checked for what stopped it, in words,
+and for the equation with its ``file:line:column``.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import pytest
 from modelica.ir.causalize import CausalizationError, causalize
 from modelica.ir.flatten import FlattenError, flatten
 from modelica.lang import parse
-from modelica.sim import simulate
+from modelica.sim import SimulationError, simulate
 from modelica.sim.emit import EmitError
 
 # `aimc.is = zeros(3)` (`IMC_DOL`): the initial equation is on a variable that the model
@@ -116,6 +118,39 @@ model M
 end M;
 """
 
+# `lesigma.L = 0` (`DCEE_Start`), `airGap.L[1, 2] = 0` (`SMPM_Braking`): a loop where one
+# equation gives its unknown only through a parameter that is 0. der(i) = V / (L + Le) = 0.5.
+ZERO_COEFFICIENT = """\
+model M
+  parameter Real L = 0;
+  parameter Real Le = 2;
+  parameter Real R = 1;
+  parameter Real V = 1;
+  Real i(start = 0, fixed = true);
+  Real w;
+  Real b;
+equation
+  w = -R * i + V - b;
+  w = L * der(i);
+  b = Le * der(i);
+end M;
+"""
+
+# `eta = exp(-T / tau1) - exp(-T / tau2)` (`LightningImpulse`): an explicit value for a
+# `fixed = false` parameter that another initial equation reads. b ^ 2 + 2 * b = 8 gives b = 2.
+EXPLICIT = """\
+model M
+  parameter Real a(fixed = false, start = 1);
+  parameter Real b(fixed = false, start = 1);
+  Real x(start = 1, fixed = true);
+initial equation
+  a = 2 * b;
+  b * b + a = 8;
+equation
+  der(x) = -a * x;
+end M;
+"""
+
 SIMULATES = {
     "an initial equation on a variable a block solves": (BLOCK, {"x": 0.75, "a": 2.0}),
     "an initial equation that follows from the others": (REDUNDANT, {"i1": 0.0, "i2": 0.0}),
@@ -123,6 +158,14 @@ SIMULATES = {
     "pre of a Boolean that an equation computes": (PRE, {"b": 1.0}),
     "a fixed = false parameter in an implicit equation": (PARAMETER, {"k": 1.0}),
     "an array binding that reads a later member": (LATER, {"cage.i[2]": 0.0}),
+    "a loop with a parameter coefficient that is 0": (
+        ZERO_COEFFICIENT,
+        {"der_i": 0.5, "w": 0.0, "b": 1.0},
+    ),
+    "an explicit fixed = false parameter that another one reads": (
+        EXPLICIT,
+        {"a": 4.0, "b": 2.0},
+    ),
 }
 
 WHEN_IN_ALGORITHM = """\
@@ -231,11 +274,105 @@ REFUSED = {
 }
 
 
-@pytest.mark.parametrize("form", [*SIMULATES, *REFUSED])
+# `C1.C = CapVal = 0` (`HeatingNPN_NORGate`): the derivative of a state has the coefficient 0.
+NO_CAPACITANCE = """\
+model M
+  parameter Real C = 0;
+  Real v(start = 0, fixed = true);
+  Real i;
+equation
+  C * der(v) = i;
+  i = 1 - v;
+end M;
+"""
+
+# The same in a loop of three equations: with C = 0 the first and the third give i = j twice.
+SINGULAR_LOOP = """\
+model M
+  parameter Real C = 0;
+  Real v(start = 0, fixed = true);
+  Real i;
+  Real j;
+equation
+  C * der(v) + j = i;
+  i + j = 1 - v;
+  i - j = C * der(v);
+end M;
+"""
+
+# `DemonstrateLightning`: the Newton iteration on the initial equations of the `fixed = false`
+# parameters does not converge. Here no real k and m satisfy them.
+NO_START = """\
+model M
+  parameter Real k(fixed = false, start = 1);
+  parameter Real m(fixed = false, start = 1);
+  Real x(start = 1, fixed = true);
+initial equation
+  exp(k) + m * m = -1;
+  m = k * k * k;
+equation
+  der(x) = -k * x;
+end M;
+"""
+
+# x = 1 / (1 - t): no equation is wrong, and the state has no value at t = 1.
+BLOWS_UP = """\
+model M
+  Real x(start = 1, fixed = true);
+equation
+  der(x) = x * x;
+end M;
+"""
+
+#: The model, the words of the message, the line it names, and whether SciPy names it too.
+STOPPED = {
+    "a state derivative with the coefficient 0": (
+        NO_CAPACITANCE,
+        "divides by the coefficient of the unknown, which is 0",
+        6,
+        False,
+    ),
+    "a loop that is singular": (
+        SINGULAR_LOOP,
+        "These equations do not fix their unknowns",
+        7,
+        False,
+    ),
+    "initial equations with no solution": (
+        NO_START,
+        "The initial equations are not solved",
+        6,
+        True,
+    ),
+    "a state that grows without limit": (
+        BLOWS_UP,
+        "the state that changes fastest there is 'x'",
+        4,
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("form", [*SIMULATES, *REFUSED, *STOPPED])
 def test_an_example_simulates_or_its_refusal_names_the_construct_and_the_line(
     form: str, backend: Literal["python", "engine"]
 ) -> None:
-    """Each construct either simulates with the right start, or is refused with its line."""
+    """Each construct simulates with the right start, or its error names what and where."""
+    if form in STOPPED:
+        source, words, line, on_scipy = STOPPED[form]
+        system = causalize(flatten(parse(source, "example.mo"), "M"))
+        with pytest.raises(SimulationError) as stop:
+            simulate(system, stop=2.0, backend=backend)
+        message = str(stop.value)
+        assert "Singular matrix" not in message
+        if backend == "python" and not on_scipy:
+            # SciPy stops inside its own step, with no values to examine the blocks at.
+            return
+        assert words in message
+        position = re.search(r" at example\.mo:(\d+):\d+", message)
+        assert position is not None, message
+        assert int(position.group(1)) == line
+        return
     if form in SIMULATES:
         source, start = SIMULATES[form]
         system = causalize(flatten(parse(source, "example.mo"), "M"))
