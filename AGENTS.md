@@ -42,13 +42,16 @@ Mechanics.Translational and Rotational, Thermal.HeatTransfer, and a subset of Bl
 
 - `make test`: pytest with `--parallel=process` (one worker per CPU core via pytest-parallex).
   Drop the flag (`uv run pytest -q`) when debugging a single failure.
-- `make check`: `lint + format-check + typecheck + test`. Must pass before every commit.
+- `make check`: `lint + format-check + typecheck + prose + test`. Must pass before every commit.
   `:ci` runs more: test-python-floor, build, docs, version-guard, and version-ahead
   (`__version__` must be greater than `origin/main` when `src/` changed).
 - `moon run :test-python-floor`: proves the package imports and tests pass on Python 3.12
   (the `requires-python` floor) in an isolated environment.
 - Engine tests build `engine/src` with `rustc` once when no engine wheel is installed; they are
   skipped when neither is available.
+- `make prose` checks docs, comments and docstrings with `grice`. Rewrite a flagged sentence and
+  keep every fact. Do not swap a word or a dash only to pass, and do not add findings to
+  `grice-baseline.txt`.
 
 ## Style
 

@@ -149,6 +149,7 @@ dev = [
     "hypothesis>=6.100",
     "pytest-parallex>=0.2.8",
     "prodc>=0.12,<0.13",
+    "grice>=0.1.9",
 ]
 
 [tool.pytest.ini_options]

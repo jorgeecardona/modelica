@@ -77,6 +77,12 @@ tasks:
     inputs: ['src/**/*.py', 'pyproject.toml', 'hatch_build.py', 'engine/src/**/*', 'README.md', 'CHANGELOG.md', 'LICENSE']
     outputs: ['dist']
 
+  # Text in docs, comments and docstrings. Old findings are in grice-baseline.txt.
+  prose:
+    command: 'sh scripts/check-prose'
+    options:
+      cache: false
+
   # CI-side enforcement of "a src/ change carries a version bump" (the non-bypassable
   # counterpart to the pre-commit auto-bump). Reads the diff base from CI env, so it is
   # git-state dependent, not file-input dependent -> not cacheable.
@@ -107,6 +113,7 @@ tasks:
       - '~:test-python-floor'
       - '~:build'
       - '~:docs'
+      - '~:prose'
       - '~:version-guard'
       - '~:version-ahead'
 
