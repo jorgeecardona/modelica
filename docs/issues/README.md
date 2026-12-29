@@ -110,9 +110,10 @@ cabildo issues show <slug>
 | [simulate with 20000 output times does not finish in 200 s on a model that takes 1.8 s without them](29-12-2026-simulate-with-20000-output-times-does-not-finish-in-200-s-on.md) | sim | bug | M | test | open | — |
 | [SMPM_NoLoad stops at t = 0.0063 after the run changes its states to smpm.idq_sr[1]](29-12-2026-smpm-noload-stops-at-t-0-0063-after-the-run-changes-its.md) | sim | bug | M | probe | open | — |
 | [The engine reports a row between two crossings with one root when the second indicator is exactly zero](29-12-2026-the-engine-reports-a-row-between-two-crossings-with-one-root-when.md) | sim | bug | S | test | open | — |
+| [There is no dual active bridge example](29-12-2026-there-is-no-dual-active-bridge-example.md) | sim | story | M | test | open | — |
 | [A fixed-step co-simulation schedule never branches, so it could be recorded once](03-08-2026-replay-a-fixed-step-cosimulation-schedule.md) | ssp | idea | M | probe | open | ssp-read-the-archive-and-run-the-master |
 | [SSP 2.0 — the master's protocol is specified and checked, and nothing reads an .ssp](03-08-2026-ssp-read-the-archive-and-run-the-master.md) | ssp | story | L | test | open | fmi-import |
 | [Composed FMUs with rollback is the workload that would justify partial-order reduction](03-08-2026-partial-order-reduction-for-composed-fmus.md) | verify | idea | L | probe | open | ssp-read-the-archive-and-run-the-master |
 
-_33 open — 27 open, 3 in-progress, 3 blocked; 74 done. Generated; edit the files, then `prodc issue reindex`._
+_34 open — 28 open, 3 in-progress, 3 blocked; 74 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->

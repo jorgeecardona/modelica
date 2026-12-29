@@ -102,9 +102,22 @@ needs:
       - "test:tests/test_newton_line_search.py::test_a_loop_of_two_unknowns_through_a_limiter_is_solved"
       - "test:tests/test_newton_line_search.py::test_a_loop_whose_solution_ended_moves_to_the_one_that_is_left"
 
+  - id: MO-10
+    text: >
+      When the modeller designs a dual active bridge converter, they can start from a shipped example
+      with its high-frequency transformer that simulates, shows the power set by the phase shift, and
+      shows the losses heating the transformer.
+    sources:
+      - {kind: secondary, date: 2026-12-29, who: jorge, locator: "pm session 2026-12-29",
+         quote: "so, can we add examples for DBA transformers"}
+
 milestones:
   - id: "0.5"
     text: >
       A modeller can write array and transformer models, trust the tolerance, and see why a run is
       slow.
     needs: [MO-1, MO-2, MO-3, MO-8, MO-6, MO-9, MO-4, MO-7, MO-5]
+  - id: "0.6"
+    text: >
+      A modeller can design power converters with transformers.
+    needs: [MO-10]
