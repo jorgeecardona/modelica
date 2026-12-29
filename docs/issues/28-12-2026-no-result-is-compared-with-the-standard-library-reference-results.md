@@ -1,9 +1,10 @@
 ---
 title: No result is compared with the Standard Library reference results
-status: open
+status: done
 area: verify
 owner: null
 filed: 2026-12-28
+fixed_in: 5b24306
 needs:
   - MO-5
 kind: spike

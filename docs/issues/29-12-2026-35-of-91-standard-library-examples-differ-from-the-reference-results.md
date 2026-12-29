@@ -4,8 +4,6 @@ status: open
 area: sim
 owner: null
 filed: 2026-12-29
-needs:
-  - MO-5
 kind: bug
 scope: L
 verify: probe
