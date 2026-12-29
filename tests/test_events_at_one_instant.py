@@ -8,7 +8,7 @@ when a source crosses zero.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -19,6 +19,8 @@ from modelica.sim.solve import _Run  # pyright: ignore[reportPrivateUsage]
 
 if TYPE_CHECKING:
     from modelica.sim.result import Event
+
+Backend = Literal["python", "engine"]
 
 # The sawtooth reaches the held signal (1.0) at the instant its ``when`` restarts it.
 SAW = """
@@ -80,21 +82,21 @@ def _system(source: str, name: str) -> Any:
     return causalize(flatten([parse(source)], name))
 
 
-def test_a_relation_is_decided_again_after_a_when_moved_its_input() -> None:
+def test_a_relation_is_decided_again_after_a_when_moved_its_input(backend: Backend) -> None:
     """``on`` goes false as the sawtooth reaches 1.0, and true again as the ``when`` restarts it.
 
     Both are at one instant, so no row has ``on`` false. Decided once only, ``on`` stayed
     false after the restart.
     """
-    result = simulate(_system(SAW, "Saw"), stop=1.0, backend="python")
+    result = simulate(_system(SAW, "Saw"), stop=1.0, backend=backend)
     assert result["count"][-1] >= 9
     assert np.all(result["on"] == 1.0)
     assert abs(result["x"][-1] - 1.0) < 1e-9
 
 
-def test_two_crossings_with_one_root_leave_no_row_between_them() -> None:
+def test_two_crossings_with_one_root_leave_no_row_between_them(backend: Backend) -> None:
     """No row has ``a`` different from ``b``: that state lasts for no time."""
-    result = simulate(_system(TWO, "Two"), stop=1.0, backend="python")
+    result = simulate(_system(TWO, "Two"), stop=1.0, backend=backend)
     assert {0.0, 1.0} == set(result["a"])
     assert np.all(result["a"] == result["b"])
     assert abs(result["x"][-1] - 1.5) < 1e-6
@@ -124,3 +126,47 @@ def test_a_crossing_past_its_zero_at_the_instant_of_another_acts_with_it() -> No
     assert sorted(event.cause for event in events) == ["s > 0.5 changed", "when s > 0.5"]
     names = list(kernel.code.observed)
     assert w[names.index("entry")] == at
+
+
+# Two thresholds 3 ULPs apart: the sawtooth passes the second one a few ULPs of time after the
+# first. ``abs`` keeps the relations from being events on time, so each is located as a root.
+NEAR = """
+model Near
+  parameter Real period = 0.1;
+  parameter Real h1 = 0.75;
+  parameter Real h2 = 0.7500000000000003;
+  discrete Real T(start = 0, fixed = true);
+  discrete Integer count(start = 0, fixed = true);
+  Real saw = abs(time - T) / period;
+  Boolean a = h1 >= saw;
+  Boolean b = h2 >= saw;
+  Real x(start = 0, fixed = true);
+equation
+  when time >= (pre(count) + 1) * period then
+    count = pre(count) + 1;
+    T = time;
+  end when;
+  der(x) = (if a then 1 else 0) + (if b then 1 else 0);
+end Near;
+"""
+
+
+def test_two_crossings_a_few_ulps_apart_leave_no_row_between_them(backend: Backend) -> None:
+    """The second crossing is located in the next step, and that step has no rows.
+
+    The engine reported 2 rows with ``a`` false and ``b`` true before it had this rule, as
+    `Modelica.Electrical.PowerConverters.Examples.DCAC.PolyphaseTwoLevel.PolyphaseTwoLevel_R`
+    had a row with one phase switched and the next one not.
+    """
+    result = simulate(_system(NEAR, "Near"), stop=1.0, backend=backend)
+    assert {0.0, 1.0} == set(result["a"])
+    assert np.all(result["a"] == result["b"])
+    assert abs(result["x"][-1] - 1.5) < 1e-6
+
+
+def test_a_timer_starts_when_its_input_becomes_true(backend: Backend) -> None:
+    """``when u`` fires with the relation ``u``: ``entry`` is 0.5, not its start value -1."""
+    result = simulate(_system(TIMER, "Timer"), stop=1.0, backend=backend)
+    assert sorted(event.cause for event in result.events) == ["s > 0.5 changed", "when s > 0.5"]
+    assert abs(result["entry"][-1] - 0.5) < 1e-9
+    assert abs(result["y"][-1] - 0.5) < 1e-9

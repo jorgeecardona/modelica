@@ -13,13 +13,15 @@ Newton reads from the lower limit has one sign, and the only solution is the upp
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
 from modelica.lang import parse
-from modelica.sim import causalize, flatten, simulate
+from modelica.sim import causalize, flatten, simulate, vm
 from modelica.sim.emit import iterated
+
+Backend = Literal["python", "engine"]
 
 FLOATING = """
 model Floating
@@ -58,17 +60,33 @@ def test_the_floating_limiter_is_a_loop_of_two_unknowns() -> None:
     assert [len(block.unknowns) for block in blocks] == [2]
 
 
-def test_a_loop_of_two_unknowns_through_a_limiter_is_solved() -> None:
-    result = simulate(_system(FLOATING, "Floating"), stop=2.0, points=41, backend="python")
+def test_a_loop_of_two_unknowns_through_a_limiter_is_solved(backend: Backend) -> None:
+    result = simulate(_system(FLOATING, "Floating"), stop=2.0, points=41, backend=backend)
     expected = 15000 * 0.5 * np.cos(6 * result.time) / 15001
     assert np.max(np.abs(result["y"] - expected)) < 1e-9
 
 
-def test_a_loop_whose_solution_ended_moves_to_the_one_that_is_left() -> None:
+def test_a_loop_whose_solution_ended_moves_to_the_one_that_is_left(backend: Backend) -> None:
     """``y`` is -1 until ``u`` passes ``0.5 + 1 / k``, and 1 after it."""
-    result = simulate(_system(LATCH, "Latch"), stop=1.0, backend="python")
+    result = simulate(_system(LATCH, "Latch"), stop=1.0, backend=backend)
     y, u = result["y"], result["u"]
     edge = 0.5 + 1.0 / 15000
     assert np.all(y[u < edge - 1e-3] == -1.0)
     assert np.all(y[u > edge + 1e-3] == 1.0)
     assert abs(result["x"][-1] - (1.0 - 2 * edge)) < 1e-3
+
+
+def test_the_tape_in_python_does_the_same_searches() -> None:
+    """`vm.evaluate`, the reference of the engine, solves both loops from the same guesses."""
+    floating = vm.lower(_system(FLOATING, "Floating"))
+    out = [0.0]
+    vm.evaluate(floating, floating.rhs[0], 0.0, [0.0], [15000.0], [0.0] * 16, out)
+    assert abs(out[0] - 15000 * 0.5 / 15001) < 1e-9
+
+    latch = vm.lower(_system(LATCH, "Latch"))
+    assert len(latch.guesses) == 1
+    w = [0.0] * 16
+    w[latch.guesses[0]] = -1.0
+    vm.evaluate(latch, latch.rhs[0], 0.8, [0.0], [15000.0], w, out)
+    assert out[0] == 1.0
+    assert w[latch.guesses[0]] == 1.0

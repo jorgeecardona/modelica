@@ -45,24 +45,30 @@ text carries an `experiment` annotation, named by its path —
 
 ### 2026-12-29, agreement with the Standard Library reference results
 
-105 of the 107 compared examples agree with the reference results. Run it with:
+105 of the 107 compared examples agree with the reference results, on the engine and on SciPy.
+The other 2 are the same on both: the reference is sampled too rarely to compare them. Run it
+with:
 
 ```bash
 uv run python scripts/reach.py
-uv run python scripts/agree.py
+uv run python scripts/agree.py --backend engine
+uv run python scripts/agree.py --backend python
 ```
 
-The first command lists the examples that simulate (`reach.json`). The second compares each one
-and writes `agree.json`. It takes 3 minutes with 3 worker processes.
+The first command lists the examples that simulate (`reach.json`). The other two compare each
+one and write `agree.json`. `--backend engine` builds the engine from `engine/src` with `rustc`
+and takes 22 s with 4 worker processes. `--backend python` is SciPy and takes 3 minutes. With no
+`--backend` a checkout runs on SciPy, and an installed platform wheel runs on the engine.
 
-| verdict | examples | meaning |
-| ------- | -------: | ------- |
-| agrees | 105 | every reference signal is within the tolerance |
-| differs | 2 | at least one signal is outside the tolerance |
-| no reference | 12 | the repository has no CSV file with this name |
-| does not simulate | 0 | |
+| verdict | engine | SciPy | meaning |
+| ------- | -----: | ----: | ------- |
+| agrees | 105 | 105 | every reference signal is within the tolerance |
+| differs | 0 | 0 | a signal is outside the tolerance, and a reference sample is outside it too |
+| reference sampled too rarely | 2 | 2 | a signal is outside the tolerance only between two reference samples |
+| no reference | 12 | 12 | the repository has no CSV file with this name |
+| does not simulate | 0 | 0 | |
 
-Table: The 119 examples that `reach.json` marks as simulating, measured on SciPy.
+Table: The 119 examples that `reach.json` marks as simulating. 107 have a reference and are compared.
 
 The reference results are the CSV files of
 [modelica/MAP-LIB_ReferenceResults](https://github.com/modelica/MAP-LIB_ReferenceResults), branch
@@ -100,8 +106,8 @@ of its 35 differing examples. 16 more examples simulate since then: 14 agree, 2 
 
 Table: What moved 26 examples from "differs" to "agrees". The tolerance and the comparison did not change.
 
-The second run of the same day had 96 of 107. Six more changes moved 9 of its 11 differing
-examples. All six are on SciPy; the engine does not have them yet
+The second run of the same day had 96 of 107 on SciPy. Six more changes moved 9 of its 11
+differing examples. The engine had 99 of 107 before it had these changes, and has 105 with them
 ([issue](../issues/29-12-2026-the-engine-lacks-the-event-and-newton-rules-that-made-9-examples.md)).
 
 | change | examples |
@@ -115,17 +121,31 @@ examples. All six are on SciPy; the engine does not have them yet
 
 Table: What moved 8 examples from "differs" to "agrees". `NandGate` agrees too; which change moved it is not isolated.
 
-The 2 examples that differ, with the signal that is farthest from the reference. The deviation
-is in units of the signal's range, so 1 is the whole range and the tolerance is 0.002.
+The 2 examples in the class "reference sampled too rarely" do not count as agreeing. The
+comparison rule and the tolerance are the same for them as for every other example.
 
-| example | signal | deviation | cause |
-| ------- | ------ | --------: | ----- |
-| `Mechanics.Translational.Examples.PreLoad` | `friction.v_rel` | 13.8 | the reference has no sample between 1.75e-7 s and 7.7e-4 s, where the signal turns |
-| `Electrical.Analog.Examples.OpAmps.Multivibrator` | `c.v` | 0.0041 | the reference has one sample every 0.5 ms and none where `c.v` turns |
+An example is in this class when two things are measured:
 
-Both runs equal the reference at the reference's own instants. The issue
+1. A step of this toolchain is outside the tube around the reference. By the rule it does not
+   agree.
+2. Every reference sample is inside the same tube around this toolchain's trajectory
+   (`at_reference` in `scripts/agree.py`). So the two differ only between two reference samples,
+   where the reference is a straight line.
+
+The comparison cannot say which of the two is right between the samples. A reference with more
+samples would decide it.
+
+| example | signal | deviation of our steps | deviation of the reference samples | what the reference lacks |
+| ------- | ------ | ---------------------: | ---------------------------------: | ------------------------ |
+| `Mechanics.Translational.Examples.PreLoad` | `friction.v_rel` | 13.8 | 0.00044 | a sample between 7.75e-4 s and 0.05 s, where the signal turns 33 times in the run |
+| `Electrical.Analog.Examples.OpAmps.Multivibrator` | `c.v` | 0.0041 | 0 | a sample where `c.v` turns at 7.499: it has one every 0.5 ms, and the largest is 7.4886 |
+
+Table: The deviations are in units of the signal's range, so 1 is the whole range and the tolerance is 0.002. Measured on the engine; SciPy has 13.8 and 0.00044, 0.0041 and 0.
+
+`agree.json` has one line of evidence for each in `detail`: the step of ours that is farthest
+from the reference, and the two reference samples it lies between. The issue
 [2 examples differ because the reference has no sample where the signal turns](../issues/29-12-2026-2-examples-differ-from-the-reference-because-the-reference-has-no-sample.md)
-has the numbers. The issue
+has more numbers. The issue
 [35 of 91 Standard Library examples differ](../issues/29-12-2026-35-of-91-standard-library-examples-differ-from-the-reference-results.md)
 has what was measured for each of the others.
 

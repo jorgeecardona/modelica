@@ -140,6 +140,10 @@ def _open(path: Path) -> ctypes.CDLL:
     engine.md_vm_solver.argtypes = [pointer, ctypes.c_int32]
     engine.md_vm_times.restype = ctypes.c_int32
     engine.md_vm_times.argtypes = [pointer, pointer, size]
+    engine.md_vm_rates.restype = ctypes.c_int32
+    engine.md_vm_rates.argtypes = [pointer, pointer, size]
+    engine.md_vm_guesses.restype = ctypes.c_int32
+    engine.md_vm_guesses.argtypes = [pointer, pointer, size]
     engine.md_vm_run_many.restype = None
     engine.md_vm_run_many.argtypes = [
         pointer, size, size, *_RUN_ARGUMENTS[:-1], pointer, pointer,
@@ -210,38 +214,37 @@ class Loaded:
 
 
 def _configure(engine: ctypes.CDLL, handle: int, program: vm.Program) -> None:
-    """Give the loaded program its state order, pattern, mass, solver and time events.
+    """Give the loaded program its state order, pattern, mass, solver, events and guesses.
 
     Frees ``handle`` and raises `SimulationError` when the engine refuses one of them.
     """
-    if program.order:
-        order = np.ascontiguousarray(program.order, dtype=np.uint64)
-        if engine.md_vm_order(handle, order.ctypes.data, len(order)) != 0:
-            engine.md_vm_free(handle)
-            message = "the engine refused the state order"
-            raise SimulationError(message)
+
+    def refused(what: str) -> SimulationError:
+        engine.md_vm_free(handle)
+        return SimulationError(f"the engine refused the {what}")
+
     if program.pattern:
         rows = np.ascontiguousarray([i for i, _ in program.pattern], dtype=np.uint64)
         cols = np.ascontiguousarray([j for _, j in program.pattern], dtype=np.uint64)
         n = len(program.layout.states)
         if engine.md_vm_pattern(handle, rows.ctypes.data, cols.ctypes.data, len(rows), n) != 0:
-            engine.md_vm_free(handle)
-            message = "the engine refused the jacobian pattern"
-            raise SimulationError(message)
-    if program.mass:
-        mass = np.ascontiguousarray(program.mass, dtype=np.float64)
-        if engine.md_vm_mass(handle, mass.ctypes.data, len(mass)) != 0:
-            engine.md_vm_free(handle)
-            message = "the engine refused the mass matrix"
-            raise SimulationError(message)
+            raise refused("jacobian pattern")
     if program.iterative:
         engine.md_vm_solver(handle, 1)
-    if program.times:
-        times = np.ascontiguousarray(program.times, dtype=np.int64)
-        if engine.md_vm_times(handle, times.ctypes.data, len(times)) != 0:
-            engine.md_vm_free(handle)
-            message = "the engine refused the time-event slots"
-            raise SimulationError(message)
+    # One array each: the values, their type, the setter and what the refusal names.
+    arrays: tuple[tuple[Sequence[float], type, Any, str], ...] = (
+        (program.order, np.uint64, engine.md_vm_order, "state order"),
+        (program.mass, np.float64, engine.md_vm_mass, "mass matrix"),
+        (program.times, np.int64, engine.md_vm_times, "time-event slots"),
+        (program.rates, np.float64, engine.md_vm_rates, "event rates"),
+        (program.guesses, np.uint64, engine.md_vm_guesses, "Newton guess slots"),
+    )
+    for values, kind, setter, what in arrays:
+        if not values:
+            continue
+        array = np.ascontiguousarray(values, dtype=kind)
+        if setter(handle, array.ctypes.data, len(array)) != 0:
+            raise refused(what)
 
 
 def load(program: vm.Program, path: Path | None = None) -> Loaded:

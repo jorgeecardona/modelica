@@ -87,6 +87,18 @@ needs:
     sources:
       - {kind: secondary, date: 2026-12-29, who: reference comparison,
          locator: "docs/ideas/coverage.md: 35 of 91 compared examples differ from the reference results"}
+    proofs:
+      - "test:tests/test_agree.py::test_a_simulated_result_agrees_with_its_reference_within_the_stated_tolerance"
+      - "test:tests/test_agree.py::test_a_turn_between_two_reference_samples_is_its_own_class"
+      - "test:tests/test_time_event_instant.py::test_a_stiff_state_is_continuous_over_a_corner_of_its_input"
+      - "test:tests/test_time_event_instant.py::test_a_when_one_rounding_after_a_relation_fires_at_the_same_instant"
+      - "test:tests/test_events_at_one_instant.py::test_a_relation_is_decided_again_after_a_when_moved_its_input"
+      - "test:tests/test_events_at_one_instant.py::test_two_crossings_a_few_ulps_apart_leave_no_row_between_them"
+      - "test:tests/test_events_at_one_instant.py::test_a_timer_starts_when_its_input_becomes_true"
+      - "test:tests/test_schmitt_trigger.py::test_the_start_is_the_solution_homotopy_names"
+      - "test:tests/test_schmitt_trigger.py::test_the_output_switches_where_its_solution_ends"
+      - "test:tests/test_newton_line_search.py::test_a_loop_of_two_unknowns_through_a_limiter_is_solved"
+      - "test:tests/test_newton_line_search.py::test_a_loop_whose_solution_ended_moves_to_the_one_that_is_left"
 
 milestones:
   - id: "0.5"

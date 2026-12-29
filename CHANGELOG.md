@@ -7,8 +7,14 @@ All notable changes to this project are documented here. Versions follow
 ## Unreleased
 
 - `scripts/agree.py` compares the simulating Modelica Standard Library examples with the
-  published reference results: 105 of 107 agree within 0.002 of the signal's range. The docs list
-  the 2 that differ.
+  published reference results: 105 of 107 agree within 0.002 of the signal's range, on the engine
+  and on SciPy. `--backend` picks which one runs.
+- `scripts/agree.py` reports the other 2 examples as "reference sampled too rarely": they are
+  outside the tolerance only between two reference samples. They do not count as agreeing.
+- The engine has the event and Newton rules listed below for SciPy, so a platform wheel gives the
+  same results as SciPy on these models. Before, the engine agreed with the reference results on
+  99 of the 107 examples; a Schmitt trigger did not switch, and an op amp with a ground that is
+  not connected stayed at a supply limit.
 - On SciPy, a signal source changes at its exact instant: a step ends where a relation or a
   `when` that reads only `time`, parameters and discrete variables changes. Before, the instant
   was searched inside a step that had passed it, and a trapezoid's corner could be 1e-9 s late.

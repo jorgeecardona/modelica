@@ -31,13 +31,17 @@ from modelica.ir.flat import at_cell, element, index_at, indices_at
 from modelica.ir.rewrite import names, residual, substitute
 from modelica.sim.emit import (
     BISECTIONS,
+    CYCLE,
     ITERATIONS,
+    LINE,
+    REACHES,
     TOLERANCE,
     EmitError,
     Emitter,
     Trigger,
     _latched,  # pyright: ignore[reportPrivateUsage] - the same latching rule, not a copy
     _read_pre,  # pyright: ignore[reportPrivateUsage] - the same pre rule
+    _simplified_block,  # pyright: ignore[reportPrivateUsage] - the same start rule
     _unwrap,  # pyright: ignore[reportPrivateUsage]
     block_jacobian,
     is_terminate,
@@ -46,6 +50,8 @@ from modelica.sim.emit import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
+
+    from numpy.typing import NDArray
 
     from modelica.ir.flat import ArrayEquation
     from modelica.ir.system import ArrayBlock, Block, Mode, System
@@ -347,6 +353,11 @@ class Program:
     times: tuple[int, ...] = ()
     """Per event, the workspace slot of its instant for a time event (`Trigger.at`), else -1.
     Empty when no event is a time event."""
+    rates: tuple[float, ...] = ()
+    """Per event, `Trigger.rate`; NaN for an event with none, and infinity for a mode switch.
+    The integrator ends a step at the instant of an event with a rate. Empty with no events."""
+    guesses: tuple[int, ...] = ()
+    """The workspace slots that hold the starting guess of a Newton block (`Code.guesses`)."""
 
 
 @dataclass
@@ -913,12 +924,28 @@ class _Lowering:
         emitter = self.emitter
 
         def body(scope: _Scope) -> None:
-            if not emitter.watched and not emitter.pre_reads:
+            mode = emitter.system.mode
+            simple = [_simplified_block(block) for block in mode.blocks]
+            start = simple != list(mode.blocks)
+            if not emitter.watched and not emitter.pre_reads and not start:
                 return
             held, emitter.held = emitter.held, {}
             try:
-                self.unpack(scope, emitter.system.mode)
-                self.blocks(scope, emitter.system.mode)
+                if start:
+                    # `Emitter.simplified_start`: each ``homotopy`` as its ``simplified``, and
+                    # the solution kept as the guess of the actual Newton blocks.
+                    first = scope.child()
+                    self.unpack(first, mode)
+                    for block, actual in zip(simple, mode.blocks, strict=True):
+                        self.solve(first, block)
+                        if iterated(actual):
+                            for unknown in actual.unknowns:
+                                source = self.ref(first, unknown)
+                                slot = emitter.slots[unknown]
+                                first.code.append(Instr(Op.STORE_W, 0, slot, source))
+                    scope.code.extend(first.code)
+                self.unpack(scope, mode)
+                self.blocks(scope, mode)
             finally:
                 emitter.held = held
             for position, relation in enumerate(emitter.watched):
@@ -1658,6 +1685,16 @@ def lower(
         program,
         order=bandwidth_order(system.modes[0].sparsity),
         times=tuple(at) if any(slot >= 0 for slot in at) else (),
+        rates=tuple(_rate(event.trigger) for event in lowering.emitter.events()),
+        guesses=tuple(
+            dict.fromkeys(
+                lowering.emitter.slots[unknown]
+                for mode in modes
+                for block in mode.blocks
+                if iterated(block)
+                for unknown in block.unknowns
+            )
+        ),
     )
     program = _fold(program, lowering.constants, fuse=arrays and early)
     pool = sorted(lowering.constants, key=lowering.constants.__getitem__)
@@ -3052,25 +3089,138 @@ class _Machine:
             r[step + i] = float(total / a[i * n + i])
 
     def newton(self, function: Function, block: NewtonBlock) -> None:
+        """Newton on the block, with the searches of `Emitter.iteration` when it does not end."""
+        if len(block.unknowns) == 1:
+            self.newton_scalar(function, block)
+        else:
+            self.newton_system(function, block)
+
+    def newton_scalar(self, function: Function, block: NewtonBlock) -> None:
+        """Newton on one unknown, then `reach` and `bisect`."""
         r = self.r
-        n = len(block.unknowns)
+        unknown = block.unknowns[0]
         lo: float | None = None
         hi: float | None = None
         for _ in range(ITERATIONS):
             self.run(function, block.body)
-            if n == 1:
-                # `right` holds the negated residual.
-                if r[block.right] > 0.0:
-                    lo = r[block.unknowns[0]]
-                elif r[block.right] < 0.0:
-                    hi = r[block.unknowns[0]]
-            self.solve(n, block.matrix, block.right, block.step)
-            for position, unknown in enumerate(block.unknowns):
-                r[unknown] = float(np.float64(r[unknown]) + r[block.step + position])
-            if max(abs(r[block.step + k]) for k in range(n)) < TOLERANCE:
+            # `right` holds the negated residual.
+            if r[block.right] > 0.0:
+                lo = r[unknown]
+            elif r[block.right] < 0.0:
+                hi = r[unknown]
+            self.solve(1, block.matrix, block.right, block.step)
+            r[unknown] = float(np.float64(r[unknown]) + r[block.step])
+            if abs(r[block.step]) < TOLERANCE:
                 return
+        if lo is None or hi is None:
+            lo, hi = self.reach(function, block)
         if lo is not None and hi is not None and math.isfinite(lo) and math.isfinite(hi):
             self.bisect(function, block, lo, hi)
+
+    def reach(self, function: Function, block: NewtonBlock) -> tuple[float | None, float | None]:
+        """A bracket around a sign change of the residual, searched outward from the iterate.
+
+        The pair is ``(None, None)`` when `REACHES` doublings of the distance find none.
+        """
+        r = self.r
+        unknown = block.unknowns[0]
+        near = float(r[unknown])
+        below = above = near
+        distance = 0.5e-6 * max(1.0, abs(near))
+        sign = 0.0
+        found: tuple[float | None, float | None] = (None, None)
+        for k in range(2 * REACHES + 1):
+            if k % 2 == 1:
+                distance = 2.0 * distance
+            x = near + (0.0 if k == 0 else -distance if k % 2 else distance)
+            r[unknown] = x
+            self.run(function, block.body)
+            value = -float(r[block.right])
+            if k == 0:
+                sign = value
+                if math.isnan(sign) or sign == 0.0:
+                    break
+                continue
+            if math.isnan(value):
+                continue
+            if value * sign > 0.0:
+                if x < near:
+                    below = x
+                else:
+                    above = x
+                continue
+            edge = below if x < near else above
+            found = (edge, x) if sign < 0.0 else (x, edge)
+            break
+        r[unknown] = near
+        return found
+
+    def newton_system(self, function: Function, block: NewtonBlock) -> None:
+        """Newton on two or more unknowns, then the search on the line between two iterates."""
+        r = self.r
+        n = len(block.unknowns)
+        was = two = step = np.zeros(n)
+        for attempt in range(2):
+            done = False
+            for round_ in range(ITERATIONS):
+                self.run(function, block.body)
+                self.solve(n, block.matrix, block.right, block.step)
+                two, was = was, np.array([float(r[u]) for u in block.unknowns])
+                step = np.array([float(r[block.step + k]) for k in range(n)])
+                for position, unknown in enumerate(block.unknowns):
+                    r[unknown] = float(was[position] + step[position])
+                if np.max(np.abs(step)) < TOLERANCE:
+                    done = True
+                    break
+                gap = np.max(np.abs(was + step - two))
+                if round_ > 0 and gap <= CYCLE * (1.0 + np.max(np.abs(two))):
+                    break
+            if done or attempt == 1:
+                return
+            self.line(function, block, was, was + step)
+
+    def line(
+        self,
+        function: Function,
+        block: NewtonBlock,
+        was: NDArray[np.float64],
+        to: NDArray[np.float64],
+    ) -> None:
+        """Leave the unknowns where the residual, projected on the line, is zero.
+
+        The line goes from ``was`` to ``to``, and the residual is projected on its change
+        between the two. When the projection has one sign at both ends the unknowns are
+        left at ``to``.
+        """
+        r = self.r
+        n = len(block.unknowns)
+        lo, hi = 0.0, 1.0
+        first = along = np.zeros(n)
+        for k in range(BISECTIONS + 2):
+            at = float(k) if k < 2 else 0.5 * (lo + hi)  # noqa: PLR2004 - the two ends first
+            for position, unknown in enumerate(block.unknowns):
+                r[unknown] = float(was[position] + at * (to[position] - was[position]))
+            self.run(function, block.body)
+            residual = -np.array([float(r[block.right + k]) for k in range(n)])
+            if np.any(np.isnan(residual)):
+                return
+            if k == 0:
+                first = residual
+                continue
+            if k == 1:
+                along = residual - first
+                if not float(first @ along) < 0.0 < float(residual @ along):
+                    return
+                continue
+            side = float(residual @ along)
+            if side < 0.0:
+                lo = at
+            elif side > 0.0:
+                hi = at
+            else:
+                return
+            if hi - lo <= LINE:
+                return
 
     def bisect(self, function: Function, block: NewtonBlock, lo: float, hi: float) -> None:
         """Halve ``[lo, hi]``, the residual negative at ``lo`` and positive at ``hi``."""
@@ -3088,6 +3238,13 @@ class _Machine:
                 break
             if abs(hi - lo) <= TOLERANCE * max(1.0, abs(middle)):
                 break
+
+
+def _rate(trigger: Trigger) -> float:
+    """`Program.rates` for one event."""
+    if trigger.switch is not None:
+        return math.inf
+    return math.nan if trigger.rate is None else trigger.rate
 
 
 def _indices(shape: tuple[int, ...]) -> Iterator[tuple[int, ...]]:
@@ -3178,7 +3335,7 @@ def mode(program: Program, w: Sequence[float]) -> int:
 
 
 #: The tape format `encode` writes; the engine's ``md_vm_format`` must return the same.
-FORMAT: Final = 3
+FORMAT: Final = 4
 
 
 @dataclass(frozen=True)

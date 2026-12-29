@@ -36,6 +36,40 @@ The new tests call `simulate(..., backend="python")`. None of them runs on the e
 Not measured: how many of the 107 compared examples agree on the engine. `scripts/agree.py` has
 no option for the backend.
 
+## Result
+Measured 2026-12-29 with `uv run python scripts/agree.py --backend engine` (22 s, 4 workers).
+
+| engine | agrees | differs | reference sampled too rarely |
+| ------ | -----: | ------: | ---------------------------: |
+| before | 99 | 8 | not a class yet |
+| after | 105 | 0 | 2 |
+
+The 8 were `PreLoad`, `Multivibrator`, `DifferentialAmplifier`, `HBridge_TrianglePWM_RL`,
+`NandGate`, `PolyphaseTwoLevel_R`, `SignalGenerator` and `Differentiator`. SciPy has the same
+105, and the same 2 in the last class (`PreLoad`, `Multivibrator`).
+
+Where each rule is on the engine:
+
+| rule | where |
+| ---- | ----- |
+| A step ends at the instant of an event on time | `Program.rates` in `vm.py`; `timed` in `md_integrate` (`rust_radau.py`) |
+| The relations on time are decided first; a relation acts again | `md_stale` |
+| A crossing past its zero acts with the one that was located | `queued` in `md_integrate` |
+| A segment of no length has no rows | `md_unrow` |
+| The Newton guess is the solution of the last accepted step | `Program.guesses`; `MdGuess` and the `md_anchor_*` functions |
+| The start solves the blocks with `homotopy` as its `simplified` | `_Lowering.latch` in `vm.py` |
+| The two Newton searches | `Program::newton_scalar` and `newton_system` in `engine/src/lib.rs`; `_Machine.reach` and `line` in `vm.py` |
+
+The tests of the table above take a `backend` fixture (`tests/conftest.py`) and run on SciPy and
+on the engine. The `_crossed_too` test reads SciPy internals, so its engine twin is
+`test_a_timer_starts_when_its_input_becomes_true`. `test_every_method_follows_the_accepted_steps`
+is for the SciPy methods only. One test is new:
+`test_two_crossings_a_few_ulps_apart_leave_no_row_between_them` fails on the engine of `9fda978`
+(2 rows with one relation switched and the other not) and passes now.
+
+Found and not fixed:
+[the engine reports a row between two crossings with one root when the second indicator is exactly zero](29-12-2026-the-engine-reports-a-row-between-two-crossings-with-one-root-when.md).
+
 ## Done
 Each test in the table has a twin that runs with `backend="engine"` and passes.
 `scripts/agree.py` run on the engine reports the same count as on SciPy.

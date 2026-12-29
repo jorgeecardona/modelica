@@ -108,10 +108,11 @@ cabildo issues show <slug>
 | [24 electrical examples stop on an initial equation that is not an explicit value for one state](29-12-2026-24-electrical-examples-stop-on-an-initial-equation-that-is-not-an.md) | sim | story | L | probe | open | — |
 | [simulate with 20000 output times does not finish in 200 s on a model that takes 1.8 s without them](29-12-2026-simulate-with-20000-output-times-does-not-finish-in-200-s-on.md) | sim | bug | M | test | open | — |
 | [The engine lacks the event and Newton rules that made 9 examples agree on SciPy](29-12-2026-the-engine-lacks-the-event-and-newton-rules-that-made-9-examples.md) | sim | bug | L | test | open | — |
+| [The engine reports a row between two crossings with one root when the second indicator is exactly zero](29-12-2026-the-engine-reports-a-row-between-two-crossings-with-one-root-when.md) | sim | bug | S | test | open | — |
 | [A fixed-step co-simulation schedule never branches, so it could be recorded once](03-08-2026-replay-a-fixed-step-cosimulation-schedule.md) | ssp | idea | M | probe | open | ssp-read-the-archive-and-run-the-master |
 | [SSP 2.0 — the master's protocol is specified and checked, and nothing reads an .ssp](03-08-2026-ssp-read-the-archive-and-run-the-master.md) | ssp | story | L | test | open | fmi-import |
 | [Composed FMUs with rollback is the workload that would justify partial-order reduction](03-08-2026-partial-order-reduction-for-composed-fmus.md) | verify | idea | L | probe | open | ssp-read-the-archive-and-run-the-master |
 | [2 examples differ from the reference because the reference has no sample where the signal turns](29-12-2026-2-examples-differ-from-the-reference-because-the-reference-has-no-sample.md) | verify | bug | S | probe | open | — |
 
-_32 open — 26 open, 3 in-progress, 3 blocked; 70 done. Generated; edit the files, then `prodc issue reindex`._
+_33 open — 27 open, 3 in-progress, 3 blocked; 70 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->

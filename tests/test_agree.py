@@ -98,3 +98,46 @@ def test_a_reference_cell_that_is_not_a_number_is_refused(agree: Any, tmp_path: 
     path.write_text('"time","x"\n0,1\n1,__import__\n')
     with pytest.raises(ValueError, match="could not convert"):
         agree.read_reference(path)
+
+
+def _spike(time: Any) -> Any:
+    """A ramp with a turn of height 0.5 between 0.54 and 0.56."""
+    return time + 0.5 * np.clip(1.0 - np.abs(time - 0.55) / 0.01, 0.0, None)
+
+
+def test_a_turn_between_two_reference_samples_is_its_own_class(agree: Any) -> None:
+    """The run does not agree, and the count says why: no reference sample is on the turn.
+
+    The reference has one sample every 0.1 and the time window is 0.002, so the turn at 0.55
+    is outside the tube. Every reference sample is on our trajectory.
+    """
+    reference_time = np.linspace(0.0, 1.0, 11)
+    time = np.linspace(0.0, 1.0, 1001)
+    row = agree.Row("Spike")
+    agree.judge(row, reference_time, {"x": reference_time.copy()}, time, {"x": _spike(time)})
+
+    assert row.verdict == "reference sampled too rarely"
+    assert row.worst == pytest.approx(0.5, abs=0.01)
+    assert row.at_reference <= agree.VALUE_TOLERANCE
+    assert "between the reference samples at 0.5 and 0.6" in row.detail
+
+
+def test_a_result_off_at_the_reference_samples_differs(agree: Any) -> None:
+    """One percent off at every reference sample is "differs", with or without a turn."""
+    reference_time = np.linspace(0.0, 1.0, 11)
+    time = np.linspace(0.0, 1.0, 1001)
+    row = agree.Row("Off")
+    agree.judge(row, reference_time, {"x": reference_time.copy()}, time, {"x": _spike(time) + 0.01})
+
+    assert row.verdict == "differs"
+    assert row.at_reference > agree.VALUE_TOLERANCE
+
+
+def test_a_result_inside_the_tube_agrees(agree: Any) -> None:
+    reference_time = np.linspace(0.0, 1.0, 11)
+    time = np.linspace(0.0, 1.0, 1001)
+    row = agree.Row("Ramp")
+    agree.judge(row, reference_time, {"x": reference_time.copy()}, time, {"x": time.copy()})
+
+    assert row.verdict == "agrees"
+    assert row.at_reference == 0.0

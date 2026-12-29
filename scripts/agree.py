@@ -13,6 +13,11 @@ trajectory is inside a tube around the reference: `TIME_TOLERANCE` of the time s
 side and `VALUE_TOLERANCE` of the signal's range above and below. `deviation` has the exact
 rule.
 
+An example that does not agree is "reference sampled too rarely" when every reference sample is
+inside the same tube around this toolchain's trajectory (`at_reference`): the two differ only
+between two reference samples, where the reference is a straight line. It is counted apart
+from "agrees" and from "differs", and `agree.json` has the evidence in ``detail``.
+
 The reference repository has no licence file, so the files are not committed. They are
 downloaded on demand into ``.cache/msl-reference/`` and only read as numbers.
 """
@@ -115,6 +120,37 @@ def deviation(
     return max(worst, 0.0) / scale(reference)
 
 
+def at_reference(reference_time: Series, reference: Series, time: Series, values: Series) -> float:
+    """The largest distance from one reference sample to our trajectory, over `scale`.
+
+    `deviation` with the two trajectories exchanged: each reference sample is read against
+    our steps on the same time window, with a straight line between two steps of ours. The
+    distance is divided by the range of the reference signal, as in `deviation`.
+    """
+    ours = deviation(time, values, reference_time, reference)
+    return ours * scale(values) / scale(reference)
+
+
+def between(reference_time: Series, reference: Series, time: Series, values: Series) -> str:
+    """Where our sample that is farthest from the reference lies between two reference samples."""
+    window = TIME_TOLERANCE * float(reference_time[-1] - reference_time[0])
+    worst, at = 0.0, 0
+    for k in range(len(time)):
+        distance = deviation(reference_time, reference, time[k : k + 1], values[k : k + 1])
+        if distance > worst:
+            worst, at = distance, k
+    instant = float(time[at])
+    after = int(np.searchsorted(reference_time, instant, side="right"))
+    left = float(reference_time[max(after - 1, 0)])
+    right = float(reference_time[min(after, len(reference_time) - 1)])
+    turns = int(np.count_nonzero(np.diff(np.sign(np.diff(values))) != 0))
+    return (
+        f"our step at t = {instant:.6g} is {worst:.3g} of the range from the reference, between"
+        f" the reference samples at {left:.6g} and {right:.6g} (the window is {window:.3g});"
+        f" the reference has {len(reference_time)} samples and our signal turns {turns} times"
+    )
+
+
 def read_reference(path: Path) -> dict[str, Series]:
     """The columns of one reference CSV by name. The first column is the time.
 
@@ -158,15 +194,18 @@ class Row:
 
     example: str
     verdict: str = ""
-    """"agrees", "differs", "signal missing", "no reference" or "does not simulate"."""
+    """"agrees", "differs", "reference sampled too rarely", "signal missing", "no reference"
+    or "does not simulate"."""
     signals: int = 0
     worst_signal: str = ""
     worst: float = 0.0
     """The largest `deviation` over the signals; it agrees when at most `VALUE_TOLERANCE`."""
+    at_reference: float = 0.0
+    """The largest `at_reference` over the signals, for an example that does not agree."""
     detail: str = ""
 
 
-def compare(qualified: str, tolerance: float) -> Row:
+def compare(qualified: str, tolerance: float, backend: str = "auto") -> Row:
     """Simulate one example over the reference time span and compare it; never raises."""
     from modelica.ir.causalize import causalize  # noqa: PLC0415 - imported in the worker
     from modelica.lang import parse  # noqa: PLC0415
@@ -197,6 +236,7 @@ def compare(qualified: str, tolerance: float) -> Row:
                 start=float(reference_time[0]),
                 stop=float(reference_time[-1]),
                 tolerance=tolerance,
+                backend=backend,  # pyright: ignore[reportArgumentType] - checked by argparse
             )
     except BaseException as error:  # noqa: BLE001 - every refusal is a row, not a crash
         row.verdict = "does not simulate"
@@ -207,12 +247,35 @@ def compare(qualified: str, tolerance: float) -> Row:
         row.verdict = "signal missing"
         row.detail = ", ".join(missing[:5])
         return row
+    judge(row, reference_time, columns, result.time, {name: result[name] for name in columns})
+    return row
+
+
+def judge(
+    row: Row,
+    reference_time: Series,
+    columns: dict[str, Series],
+    time: Series,
+    values: dict[str, Series],
+) -> None:
+    """Fill the verdict of ``row`` from the reference signals and our trajectory of each."""
     for name, reference in columns.items():
-        distance = deviation(reference_time, reference, result.time, result[name])
+        distance = deviation(reference_time, reference, time, values[name])
         if distance >= row.worst:
             row.worst, row.worst_signal = distance, name
-    row.verdict = "agrees" if row.worst <= VALUE_TOLERANCE else "differs"
-    return row
+    if row.worst <= VALUE_TOLERANCE:
+        row.verdict = "agrees"
+        return
+    row.at_reference = max(
+        at_reference(reference_time, reference, time, values[name])
+        for name, reference in columns.items()
+    )
+    if row.at_reference > VALUE_TOLERANCE:
+        row.verdict = "differs"
+        return
+    row.verdict = "reference sampled too rarely"
+    worst = row.worst_signal
+    row.detail = f"{worst}: " + between(reference_time, columns[worst], time, values[worst])
 
 
 def main() -> None:
@@ -220,6 +283,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, help="compare only the first N examples")
     parser.add_argument("--workers", type=int, default=WORKERS, help="worker processes")
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "python", "engine"),
+        default="auto",
+        help="who integrates; in a checkout 'auto' is SciPy, and 'engine' builds engine/src",
+    )
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="where the rows are written")
     args = parser.parse_args()
     if not REACH.exists():
         sys.exit(f"no {REACH.name}: run scripts/reach.py first, it lists the simulating examples")
@@ -227,21 +297,33 @@ def main() -> None:
     examples = [e for e in enumerate_examples(CACHE) if e.qualified in simulating][: args.limit]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         rows = list(
-            pool.map(compare, [e.qualified for e in examples], [e.tolerance for e in examples])
+            pool.map(
+                compare,
+                [e.qualified for e in examples],
+                [e.tolerance for e in examples],
+                [args.backend] * len(examples),
+            )
         )
-    OUTPUT.write_text(json.dumps([asdict(r) for r in rows], indent=1))
+    args.output.write_text(json.dumps([asdict(r) for r in rows], indent=1))
     verdicts = Counter(r.verdict for r in rows)
-    compared = verdicts["agrees"] + verdicts["differs"]
+    compared = verdicts["agrees"] + verdicts["differs"] + verdicts["reference sampled too rarely"]
     print(f"{len(rows)} simulating examples, {compared} compared")
     print(
         f"  agrees {verdicts['agrees']} of {compared}: every signal within "
         f"{VALUE_TOLERANCE:g} of its range, in a time window of {TIME_TOLERANCE:g} of the span"
     )
-    for verdict in ("differs", "signal missing", "no reference", "does not simulate"):
-        print(f"  {verdict:18s} {verdicts[verdict]}")
+    for verdict in (
+        "differs",
+        "reference sampled too rarely",
+        "signal missing",
+        "no reference",
+        "does not simulate",
+    ):
+        print(f"  {verdict:28s} {verdicts[verdict]}")
     for row in sorted(rows, key=lambda r: -r.worst):
-        if row.verdict == "differs":
-            print(f"  {row.worst:10.3g}  {row.example}  {row.worst_signal}")
+        if row.verdict in {"differs", "reference sampled too rarely"}:
+            print(f"  {row.worst:10.3g}  {row.verdict}: {row.example}  {row.worst_signal}")
+            print(f"              at the reference instants {row.at_reference:.3g}. {row.detail}")
 
 
 if __name__ == "__main__":

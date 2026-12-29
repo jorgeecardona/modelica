@@ -67,12 +67,25 @@ due at the step's start fires there. At one instant the event iteration also fir
 time event that is due, then every stale latch. SciPy does the same: `_next_time` ends the
 segment, and `_stale` reports a due time event first.
 
-SciPy has rules the engine does not have yet. It ends a step at the instant of any relation or
-`when` that reads only `time`, parameters and discrete variables (`Trigger.rate`), it lets a
-relation act again at an instant where a later event moved its input, and it keeps the Newton
-guess of the last accepted step. The issue
-[The engine lacks the event and Newton rules](../issues/29-12-2026-the-engine-lacks-the-event-and-newton-rules-that-made-9-examples.md)
-lists them with their tests.
+The engine has the event and Newton rules of the SciPy path. Each test of a rule runs on both.
+
+- `Program.rates` (`md_vm_rates`) gives each event's `Trigger.rate`: NaN for none, infinity for
+  a mode switch. A relation or a `when` that reads only `time`, parameters and discrete variables
+  has a rate. Radau ends a step at its instant and does not search for it.
+- At one instant `md_stale` decides the relations on time first. A relation acts again, 2 more
+  times at most, when a later event of the instant moved its input.
+- A crossing that is past its zero at the instant of the crossing that was located acts with it.
+- Two crossings located at most 8 ULPs apart leave no row between them.
+- `Program.guesses` (`md_vm_guesses`) gives the workspace slots of the Newton guesses. A trial
+  step, a Jacobian and a root search start from the guesses of the last accepted step. After an
+  accepted step the blocks are solved at the two inner Radau points and at the end, in order.
+- A scalar Newton block that does not converge is bisected, after a search outward for a sign
+  change when every residual had one sign. A block of several unknowns in a cycle of two points
+  is searched on the line between them (`Program::newton_scalar` and `newton_system` in
+  `engine/src/lib.rs`).
+- The `latch` tape solves the blocks with each `homotopy` as its `simplified` first.
+
+`FORMAT` is 4: an engine built for format 3 does not have `md_vm_rates` and is refused.
 
 ## Parallel runs
 

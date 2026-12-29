@@ -41,6 +41,17 @@ largest step. See
 The tolerance and the rule are not changed. Changing what is compared is a decision for the
 owner of need MO-9.
 
+## Decision
+2026-12-29, the owner of need MO-9: the comparison rule and the tolerance do not change. The two
+examples are reported in a class of their own, "reference sampled too rarely", with the
+evidence, and they stay out of the count of examples that agree.
+
+`scripts/agree.py` puts an example in that class when it does not agree by the rule and every
+reference sample is inside the same tube around this toolchain's trajectory (`at_reference`).
+Measured on the engine: 0.00044 for `PreLoad` and 0 for `Multivibrator`, against the tolerance of
+0.002. `docs/ideas/coverage.md` has the table, and `tests/test_agree.py` has a test of the class
+with no download.
+
 ## Done
 A decision is recorded: either the comparison reads this toolchain at the reference instants
 (and both examples agree), or the two examples are listed as "differs, the reference is sampled

@@ -1079,6 +1079,182 @@ FIRST_STEP: Final = (
 #: what a run that switches state sets is compared on -- and returns the run's counters, events
 #: included.
 _INTEGRATE_SRC = """\
+// How far from zero an indicator is read as a decision, at an instant where it already acted,
+// and how many more times a relation acts at one instant after the first: `solve.py`'s
+// `_CLEAR` and `_AGAIN`.
+const MD_CLEAR: f64 = 1e-6;
+const MD_AGAIN: u32 = 2;
+
+// How far from zero the rounding of `t` can leave an indicator that is `rate * time`.
+#[allow(dead_code)]
+fn md_on_zero(t: f64, rate: f64) -> f64 { 32.0 * f64::EPSILON * t.abs() * rate.abs() }
+
+// The Newton guesses of the model's blocks (`Code.guesses` in `emit.py`), kept as `solve.py`
+// keeps them. A block with several solutions (a Schmitt trigger) returns the one nearest its
+// guess, and a trial step, a Jacobian and a root search all solve the blocks away from the
+// trajectory. So each of them starts from `anchor`, the guesses the last accepted step left.
+// `before` is what the step before it left: a row inside the last step starts from it. `last`
+// is the instant of the last `rhs`, and `turn` the instant `anchor` is the solution from.
+#[allow(dead_code)]
+struct MdGuess { slots: Vec<usize>, anchor: Vec<f64>, before: Vec<f64>, last: f64, turn: f64 }
+
+thread_local! {
+    static MD_GUESSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MD_GUESS: std::cell::RefCell<MdGuess> = const { std::cell::RefCell::new(MdGuess {
+        slots: Vec::new(), anchor: Vec::new(), before: Vec::new(),
+        last: f64::NEG_INFINITY, turn: f64::NEG_INFINITY,
+    }) };
+}
+
+// Start a run: the guesses are in `slots` of `w`. A workspace without one of them has none.
+#[allow(dead_code)]
+fn md_guess_begin(slots: &[usize], w: &[f64]) {
+    let on = !slots.is_empty() && slots.iter().all(|&s| s < w.len());
+    MD_GUESSING.with(|g| g.set(on));
+    if !on { return; }
+    MD_GUESS.with(|g| {
+        let mut g = g.borrow_mut();
+        g.slots = slots.to_vec();
+        g.anchor = slots.iter().map(|&s| w[s]).collect();
+        g.before = g.anchor.clone();
+        g.last = f64::NEG_INFINITY;
+        g.turn = f64::NEG_INFINITY;
+    });
+}
+
+#[allow(dead_code)]
+fn md_guess_end() { MD_GUESSING.with(|g| g.set(false)); }
+
+// The start of a segment: the anchor is what `w` holds now, for every row from here on.
+#[allow(dead_code)]
+fn md_anchor_take(w: &[f64]) {
+    if !MD_GUESSING.with(|g| g.get()) { return; }
+    MD_GUESS.with(|g| {
+        let MdGuess { slots, anchor, last, turn, .. } = &mut *g.borrow_mut();
+        for (k, &s) in slots.iter().enumerate() { anchor[k] = w[s]; }
+        *last = f64::NEG_INFINITY;
+        *turn = f64::NEG_INFINITY;
+    });
+}
+
+// Put the anchor back in `w`.
+#[allow(dead_code)]
+fn md_anchor_put(w: &mut [f64]) {
+    if !MD_GUESSING.with(|g| g.get()) { return; }
+    MD_GUESS.with(|g| {
+        let g = g.borrow();
+        for (k, &s) in g.slots.iter().enumerate() { w[s] = g.anchor[k]; }
+    });
+}
+
+// An accepted step is about to be followed: keep its starting anchor, and start from it.
+#[allow(dead_code)]
+fn md_anchor_keep(w: &mut [f64]) {
+    if !MD_GUESSING.with(|g| g.get()) { return; }
+    MD_GUESS.with(|g| {
+        let MdGuess { slots, anchor, before, .. } = &mut *g.borrow_mut();
+        before.copy_from_slice(anchor);
+        for (k, &s) in slots.iter().enumerate() { w[s] = anchor[k]; }
+    });
+}
+
+// The step that ends at `t` was followed: the anchor is what `w` holds now.
+#[allow(dead_code)]
+fn md_anchor_follow(t: f64, w: &[f64]) {
+    if !MD_GUESSING.with(|g| g.get()) { return; }
+    MD_GUESS.with(|g| {
+        let MdGuess { slots, anchor, last, turn, .. } = &mut *g.borrow_mut();
+        for (k, &s) in slots.iter().enumerate() { anchor[k] = w[s]; }
+        *last = t;
+        *turn = t;
+    });
+}
+
+// A row at `t` starts from the guesses of the last accepted step at or before it.
+#[allow(dead_code)]
+fn md_anchor_row(t: f64, w: &mut [f64]) {
+    if !MD_GUESSING.with(|g| g.get()) { return; }
+    MD_GUESS.with(|g| {
+        let g = g.borrow();
+        let from = if t < g.turn { &g.before } else { &g.anchor };
+        for (k, &s) in g.slots.iter().enumerate() { w[s] = from[k]; }
+    });
+}
+
+// Before `rhs` at `t`. The stages of one trial step are asked for in order of time, so a stage
+// starts from the guess of the stage before it. A call that goes back in time starts a new
+// trial, from the anchor.
+#[allow(dead_code)]
+fn md_anchor_rhs(t: f64, w: &mut [f64]) {
+    if !MD_GUESSING.with(|g| g.get()) { return; }
+    MD_GUESS.with(|g| {
+        let MdGuess { slots, anchor, last, .. } = &mut *g.borrow_mut();
+        if t <= *last {
+            for (k, &s) in slots.iter().enumerate() { w[s] = anchor[k]; }
+        }
+        *last = t;
+    });
+}
+
+// `solve.py`'s `_stale`: the first event that has to act at the instant `te`, or -1.
+// `z` holds the indicators there and `counts` how many times each event acted at this instant.
+// A time event due now comes first. Then the relations on time: a signal source is made of
+// them, and a relation that compares the source with another signal is decided from a value
+// the source does not have while one of its own relations is stale. A relation that acted is
+// decided again when its indicator is more than MD_CLEAR from zero on the other side of its
+// latch, MD_AGAIN more times at most: a later event of the instant moved its input.
+#[allow(dead_code, clippy::too_many_arguments)]
+fn md_stale(
+    te: f64,
+    w: &[f64],
+    z: &[f64],
+    counts: &[u32],
+    latches: &[i64],
+    times: &[i64],
+    rates: &[f64],
+    timed: &[f64],
+) -> isize {
+    let n = z.len();
+    for j in 0..n {
+        if counts[j] == 0 && times.get(j).is_some_and(|&at| at >= 0 && w[at as usize] <= te) {
+            return j as isize;
+        }
+    }
+    for pass in 0..2 {
+        for j in 0..n {
+            let rate = rates.get(j).copied().unwrap_or(f64::NAN);
+            if rate.is_finite() != (pass == 0) {
+                continue;
+            }
+            if counts[j] > 0 {
+                if latches[j] >= 0
+                    && counts[j] <= MD_AGAIN
+                    && z[j].abs() > MD_CLEAR
+                    && (z[j] > 0.0) != (w[latches[j] as usize] > MD_HELD)
+                {
+                    return j as isize;
+                }
+                continue;
+            }
+            // On its zero, an event on time reads the sign of its rate: the side it is on
+            // just after the instant.
+            let after = if rate.is_finite() && z[j].abs() <= md_on_zero(te, rate) { rate } else { z[j] };
+            if latches[j] < 0 {
+                // A `when` on time that is due, and still true after the events before it.
+                // Its instant can be a rounding after `te`.
+                if timed[j] <= te + md_on_zero(te, 1.0) && after > 0.0 {
+                    return j as isize;
+                }
+                continue;
+            }
+            if (after > 0.0) != (w[latches[j] as usize] > MD_HELD) {
+                return j as isize;
+            }
+        }
+    }
+    -1
+}
+
 // A latched relation that sits exactly on its zero (`time < startTime` at t = 0) is held on
 // its latch's side, so a step leaving 0.0 is not read as a crossing. `solve.py`'s
 // `_hold_on_threshold`, applied at the start of the run and after each event.
@@ -1130,6 +1306,7 @@ fn md_locate(
         for q in 0..n {
             ev[q] = y[q] + mid * (quad[q * 3] + mid * (quad[q * 3 + 1] + mid * quad[q * 3 + 2]));
         }
+        md_anchor_put(w);
         indicators(t + mid * h, ev, p, w, z);
         let gm = z[k] + nudge;
         if (gm < 0.0) == (g0 < 0.0) {
@@ -1181,6 +1358,7 @@ fn md_row(
     let n = y.len();
     let k = *rows;
     *rows += 1;
+    md_anchor_row(t, w);
     let nobs = if t_out.is_empty() { 0 } else { obs.len() / t_out.len() };
     if k >= t_out.len() {
         MD_SPILL.with(|s| {
@@ -1202,11 +1380,35 @@ fn md_row(
     }
 }
 
+// Take back the last row `md_row` wrote.
+#[allow(dead_code)]
+fn md_unrow(rows: &mut usize, capacity: usize, n: usize, nobs: usize) {
+    if *rows == 0 {
+        return;
+    }
+    if *rows > capacity {
+        MD_SPILL.with(|s| {
+            let mut s = s.borrow_mut();
+            s.0.pop();
+            let states = s.1.len() - n;
+            s.1.truncate(states);
+            let observed = s.2.len() - nobs;
+            s.2.truncate(observed);
+        });
+    }
+    *rows -= 1;
+}
+
 #[allow(dead_code)]
 /// The earliest time-event instant after `t`: `w[slot]` over every `slot` in `times` that is
-/// not -1. Infinity when there is none.
-fn md_next_time(t: f64, w: &[f64], times: &[i64]) -> f64 {
+/// not -1, and every instant in `timed`. Infinity when there is none.
+fn md_next_time(t: f64, w: &[f64], times: &[i64], timed: &[f64]) -> f64 {
     let mut next = f64::INFINITY;
+    for &at in timed {
+        if at > t && at < next {
+            next = at;
+        }
+    }
     for &at in times {
         if at >= 0 && w[at as usize] > t && w[at as usize] < next {
             next = w[at as usize];
@@ -1227,6 +1429,8 @@ fn md_integrate(
     latches: &[i64],
     terminates: &[i64],
     times: &[i64],
+    rates: &[f64],
+    guesses: &[usize],
     grid: &[f64],
     order: &[usize],
     pattern: &[(usize, usize)],
@@ -1257,7 +1461,9 @@ fn md_integrate(
     let mut y = y0.to_vec();
     let mut t = t0;
     let mut f = vec![0.0f64; n];
+    md_guess_begin(guesses, w);
     rhs(t, &y, p, w, &mut f);
+    md_anchor_take(w);
     let mut evaluations = 1usize;
 
     // The Jacobian's entries (row, column), one per value `jacobian` writes; with no pattern,
@@ -1309,7 +1515,19 @@ fn md_integrate(
     let mut z_ev = vec![0.0f64; nevents];
     let mut ev_y = vec![0.0f64; n];
     let mut rearm = vec![0.0f64; nevents];
-    let mut fired_flags = vec![false; nevents];
+    // How many times each event acted at the instant being settled, and the crossings that
+    // act there with the one that was located.
+    let mut counts = vec![0u32; nevents];
+    let mut queued = vec![false; nevents];
+    // The instant of each event on time with a rate (`vm.Program.rates`): its indicator is a
+    // line in `time` until the next event, so the instant is where the line reaches zero, and
+    // a step ends there. Found again after every event. `solve.py`'s `_next_time`.
+    let rated = rates.len() == nevents && rates.iter().any(|r| r.is_finite());
+    let mut timed = vec![f64::INFINITY; nevents];
+    let mut retime = rated;
+    // The row count before the right side of the last event was written, and its instant.
+    let mut segment_row: Option<usize> = None;
+    let mut segment_start = t0;
     let mut events_total = 0usize;
     // The standstill counter: how many events in a row have failed to move the run forward,
     // and where it last did move (`solve.py`'s `chatter` and `stalled_at`).
@@ -1336,6 +1554,23 @@ fn md_integrate(
     let mut rejected_total = 0usize;
     let mut status = 0i32;
     while t < t1 {
+        if retime {
+            retime = false;
+            indicators(t, &y, p, w, &mut z0);
+            for k in 0..nevents {
+                timed[k] = f64::INFINITY;
+                let rate = rates[k];
+                // A `when` branch counts only while its indicator rises.
+                if !rate.is_finite() || (latches[k] < 0 && rate < 0.0) {
+                    continue;
+                }
+                // On its zero, or moving away from it.
+                if z0[k].abs() <= md_on_zero(t, rate) || (z0[k] > 0.0) == (rate > 0.0) {
+                    continue;
+                }
+                timed[k] = t - z0[k] / rate;
+            }
+        }
         let floor = 10.0 * (t.next_up() - t).abs();
         let mut h_abs = h_prop;
         let mut h_previous = h_old;
@@ -1356,7 +1591,7 @@ fn md_integrate(
         while !accepted {
             if h_abs < floor { status = TOO_SMALL; break; }
             h = h_abs;
-            t_new = (t + h).min(t1).min(md_next_time(t, w, times)).min(t + h_max);
+            t_new = (t + h).min(t1).min(md_next_time(t, w, times, &timed)).min(t + h_max);
             h = t_new - t;
             h_abs = h;
 
@@ -1452,6 +1687,24 @@ fn md_integrate(
             }
         }
 
+        // `solve.py`'s `_follow`: move the anchor along the accepted step. The blocks are solved
+        // at the two inner collocation points and at the end, in order, each from the guess of
+        // the one before. When the solution the anchor is on ends inside the step, the anchor
+        // moves to the other one there, and stays on it when the step ends back in the range
+        // where both exist.
+        if !guesses.is_empty() {
+            md_anchor_keep(w);
+            for node in [MD_C[0], MD_C[1]] {
+                for q in 0..n {
+                    ev_y[q] = y[q] + node * (quad[q * 3] + node * (quad[q * 3 + 1] + node * quad[q * 3 + 2]));
+                }
+                rhs(t + node * h, &ev_y, p, w, &mut f_new);
+            }
+            rhs(t_new, &y_new, p, w, &mut f_new);
+            evaluations += 3;
+            md_anchor_follow(t_new, w);
+        }
+
         // Did an indicator cross within this step? Compare the crossing functions at the two
         // ends (x = 0 is y, x = 1 is y_new), in each event's own direction, and locate the
         // earliest root. `find_active_events` in SciPy, spelled out: an up-crossing is watched
@@ -1460,9 +1713,15 @@ fn md_integrate(
         let mut fired: isize = -1;
         let mut fired_x = 1.0f64;
         if nevents > 0 {
+            md_anchor_put(w);
             indicators(t, &y, p, w, &mut z0);
+            md_anchor_put(w);
             indicators(t_new, &y_new, p, w, &mut z1);
             for k in 0..nevents {
+                // An event on time with a rate is not searched for: the step ends on it.
+                if rated && rates[k].is_finite() {
+                    continue;
+                }
                 let g0 = z0[k] + rearm[k];
                 let g1 = z1[k] + rearm[k];
                 let up = g0 <= 0.0 && g1 >= 0.0;
@@ -1494,6 +1753,19 @@ fn md_integrate(
             }
         }
 
+        // The step was cut at the instant of an event on time: the event that is stale there
+        // acts first, at the end of the step, with no root to search for. Rounding can leave
+        // every indicator off its zero at the instant; the run then steps on from here.
+        let mut due = false;
+        if fired < 0 && rated && timed.iter().any(|&at| at > t && at <= t_new) {
+            for c in counts.iter_mut() { *c = 0; }
+            indicators(t_new, &y_new, p, w, &mut z_ev);
+            fired = md_stale(t_new, w, &z_ev, &counts, latches, times, rates, &timed);
+            fired_x = 1.0;
+            due = true;
+            retime = true;
+        }
+
         if fired >= 0 {
             // The instant one crossing fires. Sample the grid up to it from this segment's own
             // polynomial (those points belong to the pre-event trajectory), take the state at
@@ -1501,6 +1773,20 @@ fn md_integrate(
             // restart the stepper there: state moved discontinuously, so the old Jacobian, the
             // extrapolation polynomial and the step-size history are all stale.
             let te = if fired_x == 1.0 { t_new } else { t + fired_x * h };
+            // A crossing that was located, not an event at an instant known before the step.
+            let located = !due && !times.get(fired as usize).is_some_and(|&at| at >= 0);
+            // Two crossings at one root are located one after the other, with a segment of no
+            // length between them. Its rows show a state the model is in for no time (one of
+            // two switches already moved), so they are not reported: the right side of the
+            // event before, and the left side of this one.
+            let between = located
+                && every
+                && segment_row.is_some_and(|k| k + 1 == rows)
+                && te - segment_start <= 8.0 * f64::EPSILON * te.abs().max(1.0);
+            if between {
+                let nobs = if t_out.is_empty() { 0 } else { obs.len() / t_out.len() };
+                md_unrow(&mut rows, t_out.len(), n, nobs);
+            }
             // Before the transition, with the workspace as it still is: these points belong to
             // the segment that is ending, in the state set it ran in.
             while cursor < points && grid[cursor] <= te {
@@ -1516,7 +1802,7 @@ fn md_integrate(
                     + fired_x * (quad[q * 3] + fired_x * (quad[q * 3 + 1] + fired_x * quad[q * 3 + 2]));
             }
             // The left side of the event, unless a grid point already sits on it.
-            if every && (rows == 0 || md_last(rows, t_out) != te) {
+            if every && !between && (rows == 0 || md_last(rows, t_out) != te) {
                 md_row(&mut rows, t_out, out, obs, te, &ev_y, p, w);
             }
 
@@ -1539,15 +1825,42 @@ fn md_integrate(
             // value between events, so flipping one latch can leave another on the wrong side of
             // its own -- and the integrator would never catch that second one, since on the next
             // segment its indicator starts already past zero instead of crossing it. So the
-            // instant is not over until no latch disagrees with the relation it holds. An event
-            // acts at most once per instant (`fired_flags`), which is what makes this terminate.
-            for flag in fired_flags.iter_mut() { *flag = false; }
-            let mut pending: isize = fired;
+            // instant is not over until no latch disagrees with the relation it holds. A relation
+            // acts at most MD_AGAIN + 1 times per instant and any other event once (`counts`),
+            // which is what makes this terminate.
+            for c in counts.iter_mut() { *c = 0; }
+            for q in queued.iter_mut() { *q = false; }
+            queued[fired as usize] = true;
+            // `solve.py`'s `_crossed_too`: the other crossings whose indicator changed sign
+            // from the start of the step to this instant. One with the same root (a `when u`
+            // and the relation `u` itself, in a `Timer`) is past its zero here by rounding, so
+            // the next step starts on the far side and never sees it. They act here, the lower
+            // index first.
+            if located {
+                indicators(te, &ev_y, p, w, &mut z_ev);
+                for k in 0..nevents {
+                    if k == fired as usize
+                        || !rates.get(k).copied().unwrap_or(f64::NAN).is_nan()
+                        || times.get(k).is_some_and(|&at| at >= 0)
+                    {
+                        continue;
+                    }
+                    let g0 = z0[k] + rearm[k];
+                    let g1 = z_ev[k] + rearm[k];
+                    let rose = g0 <= 0.0 && 0.0 < g1;
+                    let fell = g0 >= 0.0 && 0.0 > g1;
+                    if (rose && directions[k] >= 0.0) || (fell && directions[k] <= 0.0) {
+                        queued[k] = true;
+                    }
+                }
+            }
+            let mut pending: isize = queued.iter().position(|&q| q).map_or(-1, |k| k as isize);
             while pending >= 0 {
                 let e = pending as usize;
+                queued[e] = false;
                 transition(e, te, &ev_y, p, w, &mut y_new);
                 for q in 0..n { ev_y[q] = y_new[q]; }
-                fired_flags[e] = true;
+                counts[e] += 1;
                 // Carry the instant and the crossing's index back, one per fired crossing: several
                 // may settle at one `te`, and each gets that same time with its own index, so the
                 // caller can name the cause. A buffer too small keeps the earliest; the count still
@@ -1555,22 +1868,10 @@ fn md_integrate(
                 if events_total < events_out.len() { events_out[events_total] = te; }
                 if events_total < ev_index_out.len() { ev_index_out[events_total] = e as f64; }
                 events_total += 1;
-                pending = -1;
-                indicators(te, &ev_y, p, w, &mut z_ev);
-                for j in 0..nevents {
-                    // A time event due at this instant that has not acted yet: two can meet.
-                    if !fired_flags[j] && times.get(j).is_some_and(|&at| at >= 0 && w[at as usize] <= te) {
-                        pending = j as isize;
-                        break;
-                    }
-                    if latches[j] < 0 || fired_flags[j] {
-                        continue;
-                    }
-                    let held = w[latches[j] as usize] > MD_HELD;
-                    if (z_ev[j] > 0.0) != held {
-                        pending = j as isize;
-                        break;
-                    }
+                pending = queued.iter().position(|&q| q).map_or(-1, |k| k as isize);
+                if pending < 0 {
+                    indicators(te, &ev_y, p, w, &mut z_ev);
+                    pending = md_stale(te, w, &z_ev, &counts, latches, times, rates, &timed);
                 }
             }
             // `pre(x)` of a variable no `when` assigns reads its slot until the next event, so the
@@ -1594,7 +1895,7 @@ fn md_integrate(
             // true side (+), a latched relation on whichever side its latch was left holding.
             for e in rearm.iter_mut() { *e = 0.0; }
             for j in 0..nevents {
-                if !fired_flags[j] {
+                if counts[j] == 0 {
                     continue;
                 }
                 // A time event moved its instant on, so it needs no nudge off its zero.
@@ -1618,15 +1919,21 @@ fn md_integrate(
             t = te;
             for q in 0..n { y[q] = ev_y[q]; }
             md_hold_on_threshold!(t, y, p, w, z0, rearm, latches, times, nevents);
-            // The right side of the event: the state after the transition and the latches.
-            if every {
-                md_row(&mut rows, t_out, out, obs, te, &ev_y, p, w);
-            }
             if chatter > MD_CHATTER {
                 status = CHATTERING;
                 break;
             }
+            retime = rated;
+            // A new segment: the anchor is the solution of the blocks at its start.
+            md_anchor_take(w);
             rhs(t, &y, p, w, &mut f);
+            md_anchor_take(w);
+            // The right side of the event: the state after the transition and the latches.
+            if every {
+                segment_row = Some(rows);
+                segment_start = te;
+                md_row(&mut rows, t_out, out, obs, te, &ev_y, p, w);
+            }
             evaluations += 1;
             for e in jac.iter_mut() { *e = 0.0; }
             jacobian(t, &y, p, w, &mut jac);
@@ -1700,6 +2007,7 @@ fn md_integrate(
             cursor += 1;
         }
     }
+    md_guess_end();
     (status, steps, rejected_total, evaluations, jacobians, factorisations, events_total, t, rows)
 }
 """

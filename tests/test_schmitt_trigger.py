@@ -9,7 +9,7 @@ state. ``y`` is ``k * (0.5 * y - x)`` limited to ``[-1, 1]``, with positive feed
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -18,6 +18,8 @@ from modelica.lang import parse
 from modelica.sim import causalize, flatten, simulate
 from modelica.sim.emit import iterated
 from modelica.sim.kernel import build
+
+Backend = Literal["python", "engine"]
 
 SCHMITT = """
 model Schmitt
@@ -45,25 +47,25 @@ def test_the_loop_is_iterated_and_its_guess_has_a_slot() -> None:
     assert [code.observed[slot] for slot in code.guesses] == ["y"]
 
 
-def test_the_start_is_the_solution_homotopy_names() -> None:
+def test_the_start_is_the_solution_homotopy_names(backend: Backend) -> None:
     """With a guess of 0 the start is the solution between the limits, and nothing moves."""
-    result = simulate(_system(), stop=0.1, backend="python")
+    result = simulate(_system(), stop=0.1, backend=backend)
     assert result["y"][0] == -1.0
 
 
-def test_the_output_switches_where_its_solution_ends() -> None:
+def test_the_output_switches_where_its_solution_ends(backend: Backend) -> None:
     """``x`` turns at ``0.5 - 1 / k`` on both sides, not where a trial step went."""
-    result = simulate(_system(), stop=2.5, backend="python")
+    result = simulate(_system(), stop=2.5, backend=backend)
     x = result["x"]
     assert set(np.round(result["y"], 9)) == {-1.0, 1.0}
     assert abs(x.min() + EDGE) < 1e-6
     assert abs(x.max() - EDGE) < 1e-6
 
 
-def test_the_reported_output_is_the_one_the_integration_used() -> None:
+def test_the_reported_output_is_the_one_the_integration_used(backend: Backend) -> None:
     """Between two rows with the same ``y``, ``x`` moves by ``y`` times the time between them."""
     for grid in (None, 26):
-        result = simulate(_system(), stop=2.5, points=grid, backend="python")
+        result = simulate(_system(), stop=2.5, points=grid, backend=backend)
         x, y, time = result["x"], result["y"], result.time
         step = np.diff(time)
         same = (y[1:] == y[:-1]) & (step > 0.0)

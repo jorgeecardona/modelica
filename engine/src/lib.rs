@@ -15,11 +15,15 @@ include!("radau.rs");
 const ITERATIONS: usize = 50;
 const BISECTIONS: usize = 200;
 const TOLERANCE: f64 = 1e-12;
+/// `emit.REACHES`, `emit.CYCLE` and `emit.LINE`.
+const REACHES: usize = 80;
+const CYCLE: f64 = 1e-9;
+const LINE: f64 = 1e-15;
 const INSTR: usize = 5;
 const FUNCTION: usize = 4;
 const NEWTON: usize = 7;
 /// The tape format `vm.encode` writes and `md_vm_new` reads. 2 added shaped views.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 /// The most axes a view may have.
 const DIMS: usize = 8;
 
@@ -150,6 +154,11 @@ pub struct Program {
     order: Vec<usize>,
     /// Per event, the workspace slot of its time-event instant, or -1 (`md_vm_times`).
     times: Vec<i64>,
+    /// Per event, the derivative of its indicator with respect to `time` (`md_vm_rates`): NaN
+    /// for an event with none, infinity for a mode switch. Empty: every event is NaN.
+    rates: Vec<f64>,
+    /// The workspace slots that hold the starting guess of a Newton block (`md_vm_guesses`).
+    guesses: Vec<usize>,
     /// The Jacobian's entries `(row, column)`, one per value the jacobian tape writes, in
     /// slot order (`md_vm_pattern`). Empty: the tape writes the dense `n * n` matrix.
     pattern: Vec<(usize, usize)>,
@@ -171,6 +180,8 @@ struct Scratch {
     r: Vec<f64>,
     a: Vec<f64>,
     b: Vec<f64>,
+    /// The iterates and residuals a Newton block of several unknowns keeps (`newton_system`).
+    s: Vec<f64>,
     /// Per function, the time-only values of the last `SLOTS` distinct `t` (`Slots`).
     cache: Vec<Slots>,
 }
@@ -198,6 +209,7 @@ struct Frame<'a> {
     r: &'a mut [f64],
     a: &'a mut Vec<f64>,
     b: &'a mut Vec<f64>,
+    s: &'a mut Vec<f64>,
 }
 
 fn md_min(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
@@ -476,32 +488,68 @@ impl Program {
         }
     }
 
-    /// Newton on the block; a scalar block that does not converge is bisected, as
-    /// `Emitter.iteration` in `emit.py`. `block.right` holds the negated residual, so a
-    /// positive value there is a negative residual.
+    /// Newton on the block, with the searches of `Emitter.iteration` in `emit.py` when it does
+    /// not converge. `block.right` holds the negated residual, so a positive value there is a
+    /// negative residual.
     fn newton(&self, function: &Function, block: &Newton, f: &mut Frame) {
-        let n = block.unknowns.len();
+        if block.unknowns.len() == 1 {
+            self.newton_scalar(function, block, f);
+            return;
+        }
+        // Taken out of the frame while the block runs: a block inside this one's body finds
+        // an empty vector and fills its own.
+        let mut kept = std::mem::take(f.s);
+        self.newton_system(function, block, f, &mut kept);
+        *f.s = kept;
+    }
+
+    /// One unknown. Without convergence: halve the bracket of the last iterates with
+    /// residuals of opposite sign; with residuals of one sign only, search outward from the
+    /// last iterate for a sign change first.
+    fn newton_scalar(&self, function: &Function, block: &Newton, f: &mut Frame) {
+        let u = block.unknowns[0];
         let (mut lo, mut hi): (Option<f64>, Option<f64>) = (None, None);
         for _ in 0..ITERATIONS {
             self.run(function, block.body, f);
-            if n == 1 {
-                let negated = f.r[block.right];
-                if negated > 0.0 { lo = Some(f.r[block.unknowns[0]]); }
-                else if negated < 0.0 { hi = Some(f.r[block.unknowns[0]]); }
+            let negated = f.r[block.right];
+            if negated > 0.0 { lo = Some(f.r[u]); }
+            else if negated < 0.0 { hi = Some(f.r[u]); }
+            solve(f.r, f.a, f.b, 1, block.matrix, block.right, block.step);
+            let x = f.r[block.step];
+            f.r[u] += x;
+            // A NaN step is not a converged one.
+            if x.abs() < TOLERANCE { return; }
+        }
+        if lo.is_none() || hi.is_none() {
+            let near = f.r[u];
+            let (mut below, mut above) = (near, near);
+            let mut reach = 0.5e-6 * near.abs().max(1.0);
+            let mut sign = 0.0;
+            (lo, hi) = (None, None);
+            for k in 0..2 * REACHES + 1 {
+                if k % 2 == 1 { reach *= 2.0; }
+                let x = near + if k == 0 { 0.0 } else if k % 2 == 1 { -reach } else { reach };
+                f.r[u] = x;
+                self.run(function, block.body, f);
+                let residual = -f.r[block.right];
+                if k == 0 {
+                    sign = residual;
+                    if sign.is_nan() || sign == 0.0 { break; }
+                    continue;
+                }
+                if residual.is_nan() { continue; }
+                if residual * sign > 0.0 {
+                    if x < near { below = x; } else { above = x; }
+                    continue;
+                }
+                let edge = if x < near { below } else { above };
+                (lo, hi) = if sign < 0.0 { (Some(edge), Some(x)) } else { (Some(x), Some(edge)) };
+                break;
             }
-            solve(f.r, f.a, f.b, n, block.matrix, block.right, block.step);
-            let mut largest: f64 = 0.0;
-            for (k, &u) in block.unknowns.iter().enumerate() {
-                let x = f.r[block.step + k];
-                f.r[u] += x;
-                // `f64::max` drops a NaN, and a NaN step is not a converged one.
-                if x.is_nan() || x.abs() > largest { largest = x.abs(); }
-            }
-            if largest < TOLERANCE { return; }
+            f.r[u] = near;
         }
         let (Some(mut lo), Some(mut hi)) = (lo, hi) else { return };
         if !(lo.is_finite() && hi.is_finite()) { return; }
-        let u = block.unknowns[0];
         for _ in 0..BISECTIONS {
             let middle = 0.5 * (lo + hi);
             f.r[u] = middle;
@@ -511,6 +559,80 @@ impl Program {
             else if negated < 0.0 { hi = middle; }
             else { break; }
             if (hi - lo).abs() <= TOLERANCE * middle.abs().max(1.0) { break; }
+        }
+    }
+
+    /// Two or more unknowns. Without convergence, or in a cycle of two points: halve the line
+    /// between the last two iterates to where the residual, projected on its change along the
+    /// line, is zero, and run Newton once more from there.
+    fn newton_system(&self, function: &Function, block: &Newton, f: &mut Frame, kept: &mut Vec<f64>) {
+        let n = block.unknowns.len();
+        kept.clear();
+        kept.resize(5 * n, 0.0);
+        let (was, rest) = kept.split_at_mut(n);
+        let (two, rest) = rest.split_at_mut(n);
+        let (to, rest) = rest.split_at_mut(n);
+        let (first, along) = rest.split_at_mut(n);
+        for pass in 0..2 {
+            let mut done = false;
+            for round in 0..ITERATIONS {
+                self.run(function, block.body, f);
+                solve(f.r, f.a, f.b, n, block.matrix, block.right, block.step);
+                two.copy_from_slice(was);
+                let mut largest: f64 = 0.0;
+                for (k, &u) in block.unknowns.iter().enumerate() {
+                    was[k] = f.r[u];
+                    let x = f.r[block.step + k];
+                    f.r[u] += x;
+                    // `f64::max` drops a NaN, and a NaN step is not a converged one.
+                    if x.is_nan() || x.abs() > largest { largest = x.abs(); }
+                }
+                if largest < TOLERANCE {
+                    done = true;
+                    break;
+                }
+                if round > 0 {
+                    // Back on the point of two iterations ago: the cycle will not end.
+                    let (mut gap, mut size): (f64, f64) = (0.0, 0.0);
+                    for (k, &u) in block.unknowns.iter().enumerate() {
+                        let d = (f.r[u] - two[k]).abs();
+                        if d.is_nan() || d > gap { gap = d; }
+                        size = size.max(two[k].abs());
+                    }
+                    if gap <= CYCLE * (1.0 + size) { break; }
+                }
+            }
+            if done || pass == 1 { return; }
+            for (k, &u) in block.unknowns.iter().enumerate() { to[k] = f.r[u]; }
+            let (mut lo, mut hi) = (0.0f64, 1.0f64);
+            for k in 0..BISECTIONS + 2 {
+                let at = if k < 2 { k as f64 } else { 0.5 * (lo + hi) };
+                for (q, &u) in block.unknowns.iter().enumerate() {
+                    f.r[u] = was[q] + at * (to[q] - was[q]);
+                }
+                self.run(function, block.body, f);
+                let residual = &f.r[block.right..block.right + n];
+                if residual.iter().any(|x| x.is_nan()) { break; }
+                if k == 0 {
+                    for q in 0..n { first[q] = -residual[q]; }
+                    continue;
+                }
+                if k == 1 {
+                    for q in 0..n { along[q] = -residual[q] - first[q]; }
+                }
+                let mut side = 0.0;
+                for q in 0..n { side += -residual[q] * along[q]; }
+                if k == 1 {
+                    let mut start = 0.0;
+                    for q in 0..n { start += first[q] * along[q]; }
+                    if !(start < 0.0 && 0.0 < side) { break; }
+                    continue;
+                }
+                if side < 0.0 { lo = at; }
+                else if side > 0.0 { hi = at; }
+                else { break; }
+                if hi - lo <= LINE { break; }
+            }
         }
     }
 
@@ -530,8 +652,8 @@ impl Program {
     /// Run function `index`, then `then` if it names one: the event loop's `transition`.
     pub fn call(&self, index: usize, then: Option<usize>, t: f64, y: &[f64], p: &[f64], w: &mut [f64], out: &mut [f64]) {
         let mut scratch = self.scratch.borrow_mut();
-        let Scratch { r, a, b, cache } = &mut *scratch;
-        let mut frame = Frame { t, y, p, w, out, r, a, b };
+        let Scratch { r, a, b, s, cache } = &mut *scratch;
+        let mut frame = Frame { t, y, p, w, out, r, a, b, s };
         self.enter(index, cache, &mut frame);
         if let Some(k) = then {
             self.enter(k, cache, &mut frame);
@@ -731,10 +853,12 @@ pub unsafe extern "C" fn md_vm_new(
     Box::into_raw(Box::new(Program {
         modes, events, switching, constants, code, functions: decoded,
         scratch: RefCell::new(Scratch {
-            r: preloaded, a: Vec::new(), b: Vec::new(), cache,
+            r: preloaded, a: Vec::new(), b: Vec::new(), s: Vec::new(), cache,
         }),
         order: Vec::new(),
         times: Vec::new(),
+        rates: Vec::new(),
+        guesses: Vec::new(),
         pattern: Vec::new(),
         mass: Vec::new(),
         iterative: false,
@@ -762,6 +886,39 @@ pub unsafe extern "C" fn md_vm_times(program: *mut Program, times: *const i64, n
     }
     let given = if n == 0 { &[][..] } else { slice::from_raw_parts(times, n) };
     (*program).times = given.to_vec();
+    0
+}
+
+/// Set, per event, the derivative of its indicator with respect to `time` (`vm.Program.rates`).
+/// Returns 0, or -1 (and changes nothing) when `n` is not the event count.
+///
+/// # Safety
+/// `program` comes from `md_vm_new`; `rates` is valid for `n` values.
+#[no_mangle]
+pub unsafe extern "C" fn md_vm_rates(program: *mut Program, rates: *const f64, n: usize) -> i32 {
+    if n != (*program).events {
+        return -1;
+    }
+    let given = if n == 0 { &[][..] } else { slice::from_raw_parts(rates, n) };
+    (*program).rates = given.to_vec();
+    0
+}
+
+/// Set the workspace slots that hold the starting guess of a Newton block
+/// (`vm.Program.guesses`). Returns 0, or -1 (and changes nothing) when a slot appears twice.
+/// The integrator ignores them for a workspace that does not hold every slot.
+///
+/// # Safety
+/// `program` comes from `md_vm_new`; `slots` is valid for `n` values.
+#[no_mangle]
+pub unsafe extern "C" fn md_vm_guesses(program: *mut Program, slots: *const u64, n: usize) -> i32 {
+    let given = if n == 0 { &[][..] } else { slice::from_raw_parts(slots, n) };
+    let mut sorted: Vec<usize> = given.iter().map(|&s| s as usize).collect();
+    sorted.sort_unstable();
+    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+        return -1;
+    }
+    (*program).guesses = given.iter().map(|&s| s as usize).collect();
     0
 }
 
@@ -878,6 +1035,7 @@ fn current<'a>() -> &'a Program {
 }
 
 fn rhs(t: f64, y: &[f64], p: &[f64], w: &mut [f64], dy: &mut [f64]) {
+    md_anchor_rhs(t, w);
     let m = current();
     let k = m.mode(w);
     m.call(k, None, t, y, p, w, dy);
@@ -902,6 +1060,7 @@ fn remember(t: f64, y: &[f64], p: &[f64], w: &mut [f64], out: &mut [f64]) {
 }
 
 fn jacobian(t: f64, y: &[f64], p: &[f64], w: &mut [f64], out: &mut [f64]) {
+    md_anchor_put(w);
     let m = current();
     let k = m.mode(w);
     // One value per pattern entry (or the dense matrix with no pattern): Radau reads both.
@@ -957,7 +1116,7 @@ pub unsafe extern "C" fn md_vm_run(
     let previous = CURRENT.with(|c| c.replace(program));
     let r = md_integrate(
         t0, t1, view(y0, n), view(p, np), view_mut(w, nw), rtol, atol,
-        view(dirs, ne), view(lat, ne), view(term, ne), &(*program).times, view(grid, npts), &(*program).order, &(*program).pattern, &(*program).mass, (*program).iterative, every != 0,
+        view(dirs, ne), view(lat, ne), view(term, ne), &(*program).times, &(*program).rates, &(*program).guesses, view(grid, npts), &(*program).order, &(*program).pattern, &(*program).mass, (*program).iterative, every != 0,
         view_mut(t_out, cap), view_mut(out, cap * n), view_mut(obs, cap * nobs),
         view_mut(events_out, nev_out), view_mut(ev_index_out, nev_out),
     );
@@ -1075,7 +1234,7 @@ pub unsafe extern "C" fn md_vm_run_many(
                         view_mut((w as *mut f64).add(k * nw), nw),
                         rtol, atol,
                         view(dirs as *const f64, ne), view(lat as *const i64, ne),
-                        view(term as *const i64, ne), &local.times, view(grid as *const f64, npts), &local.order, &local.pattern, &local.mass, local.iterative,
+                        view(term as *const i64, ne), &local.times, &local.rates, &local.guesses, view(grid as *const f64, npts), &local.order, &local.pattern, &local.mass, local.iterative,
                         every != 0,
                         view_mut((t_out as *mut f64).add(k * cap), cap),
                         view_mut((out as *mut f64).add(k * cap * n), cap * n),
