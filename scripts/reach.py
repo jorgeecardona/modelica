@@ -96,6 +96,10 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=WORKERS, help="worker processes")
     args = parser.parse_args()
     examples = enumerate_examples(CACHE)[: args.limit]
+    if not examples:
+        sys.exit(
+            f"no examples under {CACHE}: run scripts/coverage.py first, it downloads the library"
+        )
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         rows = list(
             pool.map(

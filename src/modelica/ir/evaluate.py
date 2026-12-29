@@ -112,6 +112,16 @@ _COMPARISON: Final[dict[str, Callable[[float, float], bool]]] = {  # `operator` 
     ">=": operator.ge,
 }
 
+_TEXT_COMPARISON: Final[dict[str, Callable[[str, str], bool]]] = {
+    "==": operator.eq,
+    "<>": operator.ne,
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+"""The same relations on two Strings, which compare as text."""
+
 
 def _number(value: Value, origin: ir.Expr) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -177,8 +187,12 @@ def _binary(node: ir.Binary, env: Mapping[str, Value]) -> Value:
             return left
         return _boolean(evaluate(node.rhs, env), node.rhs)
 
-    lhs = _number(evaluate(node.lhs, env), node.lhs)
-    rhs = _number(evaluate(node.rhs, env), node.rhs)
+    left, right = evaluate(node.lhs, env), evaluate(node.rhs, env)
+    if isinstance(left, str) and isinstance(right, str) and node.op in _TEXT_COMPARISON:
+        # `terminalConnection <> "D"`: two Strings compare as text.
+        return _TEXT_COMPARISON[node.op](left, right)
+    lhs = _number(left, node.lhs)
+    rhs = _number(right, node.rhs)
     if node.op in _ARITHMETIC:
         return _ARITHMETIC[node.op](lhs, rhs)
     return _COMPARISON[node.op](lhs, rhs)

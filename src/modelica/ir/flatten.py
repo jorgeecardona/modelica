@@ -30,6 +30,7 @@ not build. They resolve names and merge classes. They produce no equations.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, is_dataclass, replace
@@ -87,9 +88,24 @@ _PRELUDE: tuple[ir.Class, ...] = (
 type _Path = tuple[str, ...]
 type _Role = Literal["inside", "outside"]
 
+_ENDS_WITH_POSITION: Final = re.compile(r":\d+:\d+$")
+"""A message that already ends with ``file:line:column``."""
+
 
 class FlattenError(Exception):
     """The model cannot be flattened, and the message says which name is to blame."""
+
+
+class _ShapeNotKnownYetError(FlattenError):
+    """The shape of the array at ``path`` reads a parameter that has no value yet.
+
+    Raised before anything is declared for the array, so the class that holds it can declare
+    its other members first and then try this one again.
+    """
+
+    def __init__(self, message: str, path: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.path = path
 
 
 # --------------------------------------------------------------------------------------
@@ -293,6 +309,29 @@ class Effective:
     """
 
 
+def _binding_on_later_member(
+    member: Member, outer: ir.Modification, later: frozenset[str]
+) -> ir.Expr | None:
+    """The declared binding of a variable, when it reads a member declared after it.
+
+    ``later`` holds the names of the members the class has not declared yet. Returns None
+    for a parameter or a constant, for a component of a class other than a ``type``, and
+    when a modification from an ``extends`` clause or from outside replaces the binding.
+    """
+    component = member.component
+    value = component.modification.value
+    if value is None or component.variability in {"parameter", "constant"}:
+        return None
+    if outer.value is not None or any(mod.modification.value is not None for mod in member.mods):
+        return None
+    if not {name.split(".", 1)[0] for name in names(value)} & later:
+        return None
+    resolved = member.scope.resolve(component.type_name)
+    if isinstance(resolved, Found) and resolved.cls.restriction != "type":
+        return None
+    return value
+
+
 def _same_declaration(a: ir.Component, b: ir.Component) -> bool:
     """Whether two component declarations are the same element written twice, not a name clash.
 
@@ -453,7 +492,7 @@ def _prefix_ref(  # noqa: PLR0913 - values and outer are optional context
     *,
     strict: bool = True,
     outer: Mapping[str, _Path] | None = None,
-    values: Mapping[str, float] | None = None,
+    values: Mapping[str, Value] | None = None,
 ) -> ir.Ref:
     """The flat name of a written one: qualified by the instance path that holds it.
 
@@ -482,7 +521,7 @@ def _elements(
     ref: ir.Ref,
     prefix: _Path,
     local: frozenset[str],
-    values: Mapping[str, float],
+    values: Mapping[str, Value],
     outer: Mapping[str, _Path] | None,
 ) -> ir.Ref:
     """``r[1].n`` as the parts the array expansion declared: ``("r[1]", "n")``.
@@ -498,6 +537,7 @@ def _elements(
                     _prefix_expr(i, prefix, local, values=values, outer=outer),
                     values,
                     f"the subscript of {part!r} in {ref.name!r}",
+                    ref.span,
                 )
                 for i in indices
             ),
@@ -557,7 +597,7 @@ def _expand_cat(node: ir.Expr, shapes: Mapping[_Path, tuple[int, ...]]) -> ir.Ex
 
 
 def _resolve_subscripts(  # noqa: PLR0911 - one case per node type, as its neighbours have
-    node: ir.Expr, values: Mapping[str, float]
+    node: ir.Expr, values: Mapping[str, Value]
 ) -> ir.Expr:
     """A prefixed binding with ``A[i]`` renamed to the element ``A[3]`` it names (#3).
 
@@ -863,7 +903,14 @@ def _infer_shape(  # noqa: C901, PLR0911, PLR0912 -- one node arm each
             return ()
 
 
-def _integer(node: ir.Expr, values: Mapping[str, float], what: str) -> int:
+def _located(message: str, where: ir.Span | None) -> str:
+    """``message`` with the source position ``where`` at its end, unless it ends with one."""
+    return message if _ENDS_WITH_POSITION.search(message) else f"{message}{at(where)}"
+
+
+def _integer(
+    node: ir.Expr, values: Mapping[str, Value], what: str, where: ir.Span | None = None
+) -> int:
     """Evaluate ``node`` to a positive integer, or say why it is not one.
 
     A shape and a subscript are both structural: they decide how many equations exist, so
@@ -874,13 +921,17 @@ def _integer(node: ir.Expr, values: Mapping[str, float], what: str) -> int:
     try:
         value = evaluate(node, values)
     except EvaluationError as failure:
-        raise FlattenError(f"{what} must be known when the model is flattened: {failure}") from None
+        raise FlattenError(
+            _located(f"{what} must be known when the model is flattened: {failure}", where)
+        ) from None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
         raise FlattenError(f"{what} must be a whole number, and this one is {value!r}")
     return int(value)
 
 
-def _boolean(node: ir.Expr, values: Mapping[str, float], what: str) -> bool:
+def _boolean(
+    node: ir.Expr, values: Mapping[str, Value], what: str, where: ir.Span | None = None
+) -> bool:
     """Evaluate ``node`` to a Boolean, or say why it is not one.
 
     The condition on a conditional component is structural the way a shape is: it decides
@@ -890,7 +941,9 @@ def _boolean(node: ir.Expr, values: Mapping[str, float], what: str) -> bool:
     try:
         value = evaluate(node, values)
     except EvaluationError as failure:
-        raise FlattenError(f"{what} must be known when the model is flattened: {failure}") from None
+        raise FlattenError(
+            _located(f"{what} must be known when the model is flattened: {failure}", where)
+        ) from None
     if not isinstance(value, bool):
         raise FlattenError(f"{what} must be a Boolean, and this one is {value!r}")
     return value
@@ -899,7 +952,7 @@ def _boolean(node: ir.Expr, values: Mapping[str, float], what: str) -> bool:
 def _range_values(
     over: ir.Range,
     resolve: Callable[[ir.Expr], ir.Expr],
-    values: Mapping[str, float],
+    values: Mapping[str, Value],
     what: str,
 ) -> list[int]:
     """The integers a literal range enumerates, its bounds resolved and read as whole numbers.
@@ -917,7 +970,7 @@ def _range_values(
 
 
 def _expand_comprehension(
-    node: ir.Comprehension, prefix: Callable[[ir.Expr], ir.Expr], values: Mapping[str, float]
+    node: ir.Comprehension, prefix: Callable[[ir.Expr], ir.Expr], values: Mapping[str, Value]
 ) -> ir.Expr:
     """A comprehension as a plain array: one element per combination of its iterators.
 
@@ -998,7 +1051,7 @@ def _slice(
     path: _Path,
     indices: tuple[ir.Expr, ...],
     resolve: Callable[[ir.Expr], ir.Expr],
-    values: Mapping[str, float],
+    values: Mapping[str, Value],
 ) -> ir.Expr:
     """An array slice as a nested array literal: one array level per range dimension.
 
@@ -1023,6 +1076,119 @@ def _slice(
         return build(dim + 1, (*fixed, _integer(resolve(index), values, what)))
 
     return build(0, ())
+
+
+def _spread_position(ref: ir.Ref) -> tuple[int, int] | None:
+    """The part and the dimension of the first ``:`` or range index inside ``ref``, if any."""
+    for part, indices in enumerate(ref.subscripts):
+        for dimension, index in enumerate(indices):
+            if isinstance(index, (ir.Colon, ir.Range)):
+                return part, dimension
+    return None
+
+
+def _spread(
+    ref: ir.Ref,
+    position: tuple[int, int],
+    head: _Path,
+    resolve: Callable[[ir.Expr], ir.Expr],
+    values: Mapping[str, Value],
+) -> ir.Expr:
+    """``plug.pin[:].v`` as the array literal ``{plug.pin[1].v, ..., plug.pin[m].v}``.
+
+    ``position`` is the part and the dimension of the index to enumerate, and ``head`` is the
+    flat path of that part, whose declared shape gives the size a ``:`` stands for. Each
+    element goes back through ``resolve``, so a second ``:`` adds a second array level.
+    """
+    part, dimension = position
+    index = ref.subscripts[part][dimension]
+    what = f"the subscript of {ref.parts[part]!r} in {ref.name!r}"
+    if isinstance(index, ir.Range):
+        chosen = _range_values(index, resolve, values, what)
+    else:
+        shape = _SHAPES.get().get(head)
+        if shape is None or len(shape) <= dimension:
+            raise FlattenError(
+                f"{what}{at(ref.span)}: ':' needs the declared shape of {'.'.join(head)!r},"
+                " and no array of that name is declared before this line"
+            )
+        chosen = list(range(1, shape[dimension] + 1))
+
+    def one(value: int) -> ir.Expr:
+        indices = ref.subscripts[part]
+        picked = (*indices[:dimension], ir.IntLiteral(value), *indices[dimension + 1 :])
+        subscripts = (*ref.subscripts[:part], picked, *ref.subscripts[part + 1 :])
+        return resolve(ir.Ref(ref.parts, ref.span, subscripts))
+
+    return ir.Array(tuple(one(value) for value in chosen))
+
+
+def _over_component_arrays(ref: ir.Ref, start: int) -> ir.Expr:
+    """``diode.idealDiode.LossPower`` as one reference per element of ``idealDiode[m]``.
+
+    A flat reference that goes through an array of components without an index names a
+    member of every element, so it is the array of those members. ``start`` is the first
+    part count to check; a reference that goes through no array is returned as it is.
+    """
+    shapes = _SHAPES.get()
+    for count in range(start, len(ref.parts)):
+        shape = shapes.get(ref.parts[:count])
+        if shape is None:
+            continue
+        head, name, rest = ref.parts[: count - 1], ref.parts[count - 1], ref.parts[count:]
+
+        def build(fixed: tuple[int, ...], sizes: tuple[int, ...]) -> ir.Expr:
+            if not sizes:
+                picked = ir.Ref((*head, element(name, fixed), *rest), ref.span)  # noqa: B023 - called in this iteration
+                return _over_component_arrays(picked, count + 1)  # noqa: B023
+            return ir.Array(tuple(build((*fixed, i), sizes[1:]) for i in range(1, sizes[0] + 1)))
+
+        return build((), shape)
+    return ref
+
+
+def _spread_local(  # noqa: PLR0911 - one case per node type
+    node: ir.Expr, here: _Path, local: frozenset[str], values: Mapping[str, Value]
+) -> ir.Expr:
+    """``node`` with each ``plug.pin[:].v`` replaced by its array literal, names left as written.
+
+    For the binding of an array declaration, which is read out element by element before its
+    names are prefixed. ``values`` answers the names the class writes (a `_LocalValues`).
+    """
+
+    def go(inner: ir.Expr) -> ir.Expr:
+        return _spread_local(inner, here, local, values)
+
+    match node:
+        case ir.Ref() if (position := _spread_position(node)) is not None:
+            if node.parts[0] not in local:
+                return node
+            head = (
+                *here,
+                *_elements(
+                    ir.Ref(
+                        node.parts[: position[0] + 1],
+                        subscripts=(*node.subscripts[: position[0]], ()),
+                    ),
+                    (),
+                    local,
+                    values,
+                    None,
+                ).parts,
+            )
+            return _spread(node, position, head, go, values)
+        case ir.Binary(op=op, lhs=lhs, rhs=rhs):
+            return ir.Binary(op, go(lhs), go(rhs))
+        case ir.Unary(op=op, operand=operand):
+            return ir.Unary(op, go(operand))
+        case ir.Call(name=name, args=args, named=named):
+            return ir.Call(name, tuple(go(a) for a in args), named)
+        case ir.IfExpr(condition=condition, then=then, otherwise=otherwise):
+            return ir.IfExpr(go(condition), go(then), go(otherwise))
+        case ir.Array(elements=elements):
+            return ir.Array(tuple(go(e) for e in elements))
+        case _:
+            return node
 
 
 def _subscripts(node: ir.Expr) -> Iterator[ir.Subscript]:
@@ -1051,7 +1217,7 @@ def _prefix_expr(  # noqa: C901, PLR0911, PLR0912, PLR0913 -- one case per node 
     local: frozenset[str],
     *,
     strict: bool = True,
-    values: Mapping[str, float] | None = None,
+    values: Mapping[str, Value] | None = None,
     outer: Mapping[str, _Path] | None = None,
 ) -> ir.Expr:
     def go(inner: ir.Expr) -> ir.Expr:
@@ -1059,7 +1225,22 @@ def _prefix_expr(  # noqa: C901, PLR0911, PLR0912, PLR0913 -- one case per node 
 
     match node:
         case ir.Ref():
-            return _prefix_ref(node, prefix, local, strict=strict, outer=outer, values=values)
+            if values is not None and (spread := _spread_position(node)) is not None:
+                # `plug.pin[:].v` is one reference per pin: an array literal, like a slice.
+                head = _prefix_ref(
+                    ir.Ref(
+                        node.parts[: spread[0] + 1],
+                        subscripts=(*node.subscripts[: spread[0]], ()),
+                    ),
+                    prefix,
+                    local,
+                    strict=strict,
+                    outer=outer,
+                    values=values,
+                )
+                return _spread(node, spread, head.parts, go, values)
+            flat = _prefix_ref(node, prefix, local, strict=strict, outer=outer, values=values)
+            return flat if values is None else _over_component_arrays(flat, 1)
         case ir.Binary(op=op, lhs=lhs, rhs=rhs):
             return ir.Binary(op, go(lhs), go(rhs))
         case ir.Unary(op=op, operand=operand):
@@ -1085,7 +1266,8 @@ def _prefix_expr(  # noqa: C901, PLR0911, PLR0912, PLR0913 -- one case per node 
                 return _slice(path, indices, go, values)
             try:
                 resolved = [
-                    _integer(go(i), values, f"the subscript of {base.name!r}") for i in indices
+                    _integer(go(i), values, f"the subscript of {base.name!r}", base.span)
+                    for i in indices
                 ]
             except FlattenError:
                 # An index that reads a loop index left local (`_unroll_once`) stays symbolic:
@@ -1125,8 +1307,12 @@ def _substitute(  # noqa: C901, PLR0911 -- one case per node type
     match node:
         case ir.Ref(parts=parts) if ".".join(parts) in values:
             return values[".".join(parts)]
+        case ir.Ref(parts=parts, span=span, subscripts=subscripts) if subscripts:
+            # `source[k].p` in a loop over `k`: the index sits inside the reference.
+            return ir.Ref(parts, span, tuple(tuple(go(i) for i in part) for part in subscripts))
         case ir.Subscript(base=base, indices=indices):
-            return ir.Subscript(base, tuple(go(i) for i in indices))
+            inner = tuple(tuple(go(i) for i in part) for part in base.subscripts)
+            return ir.Subscript(ir.Ref(base.parts, base.span, inner), tuple(go(i) for i in indices))
         case ir.Binary(op=op, lhs=lhs, rhs=rhs):
             return ir.Binary(op, go(lhs), go(rhs))
         case ir.Unary(op=op, operand=operand):
@@ -1615,6 +1801,29 @@ _EXTERNAL_INTRINSICS: Final = frozenset({"Modelica.Utilities.Strings.substring"}
 """External functions kept as calls, by qualified name, for `evaluate` to compute."""
 
 
+def _size_of_argument(node: ir.Expr) -> ir.Expr | None:
+    """``size(x, 1)`` as a literal, when ``x`` is an argument whose shape is known at the call.
+
+    ``Integer m = size(x, 1)`` in a function sizes its other locals and its loops, so the
+    number is needed while the body is read. The argument is written in the names of the
+    class that calls, and `_PARAMETERS` says which instance that is. Returns None for any
+    other expression, and when the shape cannot be read here.
+    """
+    view = _PARAMETERS.get()
+    match node:
+        case ir.Call(name="size", args=(array, ir.IntLiteral(value=dimension))) if isinstance(
+            view, _LocalValues
+        ):
+            try:
+                flat = _prefix_expr(array, view.here, view.local, strict=False, values=view.known)
+                shape = _infer_shape(flat, _SHAPES.get())
+            except (FlattenError, EvaluationError):
+                return None
+            return ir.IntLiteral(shape[dimension - 1]) if 0 < dimension <= len(shape) else None
+        case _:
+            return None
+
+
 def _inline(found: Found, scope: Scope, call: ir.Call, depth: int) -> ir.Expr:
     """One call, replaced by the expression its body assigns to the output."""
     name = found.cls.name
@@ -1642,7 +1851,9 @@ def _inline(found: Found, scope: Scope, call: ir.Call, depth: int) -> ir.Expr:
     environment = _bind(name, inputs, call)
     for component in components:
         if component.causality != "input" and component.modification.value is not None:
-            environment[component.name] = component.modification.value
+            # A local may be bound to the locals above it: `Real T[2, m] = 2 / m * {cos(phi), ...}`.
+            bound = _substitute(component.modification.value, environment)
+            environment[component.name] = _size_of_argument(bound) or bound
     environment = _sequence(found.cls.algorithms[0], environment, f"function {name!r}")
 
     # A function with more than one output, called where a single value is expected, yields its
@@ -1692,7 +1903,9 @@ def _inline_all(found: Found, scope: Scope, call: ir.Call, depth: int) -> dict[s
     environment = _bind(name, inputs, call)
     for component in components:
         if component.causality != "input" and component.modification.value is not None:
-            environment[component.name] = component.modification.value
+            # A local may be bound to the locals above it: `Real T[2, m] = 2 / m * {cos(phi), ...}`.
+            bound = _substitute(component.modification.value, environment)
+            environment[component.name] = _size_of_argument(bound) or bound
     environment = _sequence(found.cls.algorithms[0], environment, f"function {name!r}")
     local = frozenset(merged.members)
     written: dict[str, ir.Expr] = {}
@@ -1706,7 +1919,12 @@ def _inline_all(found: Found, scope: Scope, call: ir.Call, depth: int) -> dict[s
     return written
 
 
-def _element_of(scalar: ir.Component, indices: tuple[int, ...], path: _Path) -> ir.Component:
+def _element_of(
+    scalar: ir.Component,
+    indices: tuple[int, ...],
+    path: _Path,
+    shapes: Mapping[_Path, tuple[int, ...]],
+) -> ir.Component:
     """One element of an array component, with its own share of every array-valued piece.
 
     ``parameter Real t[4] = {0, 1, 2, 3}`` declares four parameters with four values, and the
@@ -1719,19 +1937,25 @@ def _element_of(scalar: ir.Component, indices: tuple[int, ...], path: _Path) -> 
     corpus relies on: ``Real T[n](start = T_0)`` gives every cell the same start, and
     `HeatBar` would stop working if this indexed into it.
     """
-    modification = _index_modification(scalar.modification, indices, path)
+    modification = _index_modification(scalar.modification, indices, path, shapes)
     if modification is scalar.modification:
         return scalar
     return replace(scalar, modification=modification)
 
 
 def _index_modification(
-    modification: ir.Modification, indices: tuple[int, ...], path: _Path
+    modification: ir.Modification,
+    indices: tuple[int, ...],
+    path: _Path,
+    shapes: Mapping[_Path, tuple[int, ...]],
 ) -> ir.Modification:
-    """The modification of one element: its binding and every attribute indexed to ``indices``."""
-    value = _index_value(modification.value, indices, path)
+    """The modification of one element: its binding and every attribute indexed to ``indices``.
+
+    ``shapes`` holds the arrays the modification can name, keyed the way it names them.
+    """
+    value = _index_value(modification.value, indices, path, shapes)
     entries = {
-        key: _index_modification(entry, indices, path)
+        key: _index_modification(entry, indices, path, shapes)
         for key, entry in modification.entries.items()
     }
     if value is modification.value and all(
@@ -1741,8 +1965,21 @@ def _index_modification(
     return replace(modification, value=value, entries=entries)
 
 
-def _index_value(value: ir.Expr | None, indices: tuple[int, ...], path: _Path) -> ir.Expr | None:
-    """Read out one element of an array literal, or leave a scalar to broadcast."""
+def _index_value(
+    value: ir.Expr | None,
+    indices: tuple[int, ...],
+    path: _Path,
+    shapes: Mapping[_Path, tuple[int, ...]],
+) -> ir.Expr | None:
+    """Read out one element of an array value, or leave a scalar to broadcast."""
+    if value is not None and not isinstance(value, ir.Array):
+        try:
+            rank = len(_infer_shape(value, shapes))
+        except FlattenError:
+            rank = 0
+        if rank == len(indices):
+            # `-{a, b, c}` and a whole array `V` have elements too: `-a` and `V[1]`.
+            return _element(value, indices, shapes)
     for index in indices:
         if not isinstance(value, ir.Array):
             return value  # a scalar broadcasts, which is what every array here relies on
@@ -1764,7 +2001,7 @@ def _filled(sizes: tuple[int, ...], element: ir.Expr) -> ir.Expr:
 
 
 def _shape_constructor(  # noqa: PLR0911 -- one case per constructor, as its neighbours have
-    value: ir.Expr | None, sizes: tuple[int, ...], path: _Path, values: Mapping[str, float]
+    value: ir.Expr | None, sizes: tuple[int, ...], path: _Path, values: Mapping[str, Value]
 ) -> ir.Expr | None:
     """Expand an array-constructor call into the literal array of the declared shape.
 
@@ -1818,7 +2055,7 @@ def _shape_constructor(  # noqa: PLR0911 -- one case per constructor, as its nei
 
 
 def _shape_modification(
-    mod: ir.Modification, sizes: tuple[int, ...], path: _Path, values: Mapping[str, float]
+    mod: ir.Modification, sizes: tuple[int, ...], path: _Path, values: Mapping[str, Value]
 ) -> ir.Modification:
     """Expand an array constructor in a modification's value and each of its attributes.
 
@@ -1915,7 +2152,7 @@ def _run(  # noqa: PLR0911 - one case per statement form
             )
 
 
-_PARAMETERS: ContextVar[Mapping[str, float]] = ContextVar("_PARAMETERS", default={})  # noqa: B039
+_PARAMETERS: ContextVar[Mapping[str, Value]] = ContextVar("_PARAMETERS", default={})  # noqa: B039
 _SHAPES: ContextVar[Mapping[_Path, tuple[int, ...]]] = ContextVar("_SHAPES", default={})  # noqa: B039
 """The declared array shapes, by flat path, so ``end`` in a subscript can read its size."""
 """The parameter values known so far, so a loop bound in an inlined function can name one (#2).
@@ -2302,11 +2539,40 @@ def _check_constraint(
         )
 
 
+def _has_inner_subscript(mod: ir.Modification) -> bool:
+    """Whether a value in ``mod`` holds a reference like ``r[1].n`` or ``plug.pin[:].v``.
+
+    Such a reference names an element, and it is renamed to that element at any depth: at
+    the top level too, where no other name in a modification changes.
+    """
+
+    def inside(node: ir.Expr) -> bool:  # noqa: PLR0911 - one case per node type
+        match node:
+            case ir.Ref(subscripts=subscripts):
+                return bool(subscripts)
+            case ir.Binary(lhs=lhs, rhs=rhs):
+                return inside(lhs) or inside(rhs)
+            case ir.Unary(operand=operand):
+                return inside(operand)
+            case ir.Call(args=args):
+                return any(inside(a) for a in args)
+            case ir.IfExpr(condition=condition, then=then, otherwise=otherwise):
+                return inside(condition) or inside(then) or inside(otherwise)
+            case ir.Array(elements=elements):
+                return any(inside(e) for e in elements)
+            case _:
+                return False
+
+    return (mod.value is not None and inside(mod.value)) or any(
+        _has_inner_subscript(entry) for entry in mod.entries.values()
+    )
+
+
 def _prefix_modification(
     mod: ir.Modification,
     prefix: _Path,
     local: frozenset[str],
-    values: Mapping[str, float] | None = None,
+    values: Mapping[str, Value] | None = None,
 ) -> ir.Modification:
     """Give a modification's expressions the path of the class that wrote them.
 
@@ -2320,7 +2586,7 @@ def _prefix_modification(
     rejected: an equation must resolve every name, but an attribute may legally hold
     something this pass does not yet instantiate.
     """
-    if not prefix or not mod:
+    if not mod or (not prefix and not _has_inner_subscript(mod)):
         return mod
     return ir.Modification(
         value=None
@@ -2479,6 +2745,12 @@ class _Flattener:
     component is removed with it, which is the one reference the specification allows to
     outlive the removal.
     """
+    ranks: dict[_Path, int] = field(default_factory=dict[_Path, int])
+    """The number of dimensions each array member of a class is written with, by flat path.
+
+    Filled for a whole class before its members are declared, so a binding that names an
+    array declared after it (``T = T_ref``) is still read as an array.
+    """
     typed_arrays: set[_Path] = field(default_factory=set[_Path])
     """Components whose class added its shape (`type Axis = Real[3]`), so elements skip it."""
     deferred_ifs: list[_DeferredIf] = field(default_factory=list["_DeferredIf"])
@@ -2490,7 +2762,7 @@ class _Flattener:
     held here, with the scope it needs, and resolved by :meth:`resolve_deferred_ifs` once the whole
     model's parameters have settled, when the condition is a number like any other.
     """
-    values: dict[str, float] = field(default_factory=dict[str, float])
+    values: dict[str, Value] = field(default_factory=dict[str, Value])
     """What every parameter and constant declared so far is worth, by flat name.
 
     Filled as the declarations go past, and read by the two things that have to be numbers
@@ -2531,9 +2803,124 @@ class _Flattener:
                     value = evaluate(variable.binding, self.values)
                 except EvaluationError:
                     continue
-                if isinstance(value, (bool, int, float)):
-                    self.values[variable.name] = value
-                    changed = True
+                self.values[variable.name] = value
+                changed = True
+
+    def _read_parameters_early(
+        self, merged: Effective, prefix: _Path, outer: ir.Modification, local: frozenset[str]
+    ) -> None:
+        """Record the value of each scalar parameter of a class before its members are declared.
+
+        A component may be declared above the parameter its modification reads:
+        ``internalThermalPort(final useDamperCage = useDamperCage)`` comes from a base class,
+        and ``useDamperCage`` is declared in the class that extends it. The condition and the
+        shapes inside that component need the value when the component is declared. A binding
+        that cannot be evaluated here is left for the declaration itself.
+        """
+        view = _LocalValues(self.values, prefix, local)
+        bindings: dict[str, ir.Expr] = {}
+        for name, member in merged.members.items():
+            component = member.component
+            if (
+                component.variability not in {"parameter", "constant"}
+                or component.dimensions
+                or component.condition is not None
+                or component.scoping == "outer"
+            ):
+                continue
+            token = _PARAMETERS.set(view)
+            try:
+                entry = outer.entries.get(name, ir.EMPTY)
+                value = self._early_binding(member, entry, prefix, local)
+            finally:
+                _PARAMETERS.reset(token)
+            if value is not None:
+                bindings[".".join((*prefix, name))] = value
+        changed = True
+        while changed:
+            changed = False
+            for flat, value in bindings.items():
+                if flat in self.values:
+                    continue
+                try:
+                    self.values[flat] = evaluate(value, self.values)
+                except EvaluationError:
+                    continue
+                changed = True
+            changed = self._read_records_early(merged, prefix, outer, local) or changed
+
+    def _read_records_early(
+        self, merged: Effective, prefix: _Path, outer: ir.Modification, local: frozenset[str]
+    ) -> bool:
+        """Read the parameters of each record member early too; True when one got a value.
+
+        ``smpm(useDamperCage = smpmData.useDamperCage)`` above ``SMPMData smpmData(...)``: the
+        machine reads a parameter of a record that the example declares below it.
+        """
+        before = len(self.values)
+        view = _LocalValues(self.values, prefix, local)
+        for name, member in merged.members.items():
+            component = member.component
+            if component.dimensions or component.condition is not None:
+                continue
+            resolved = member.scope.resolve(component.type_name)
+            if not isinstance(resolved, Found) or resolved.cls.restriction != "record":
+                continue
+            token = _PARAMETERS.set(view)
+            try:
+                written = [
+                    _literal_modification(component.modification, member.scope, local),
+                    *(_literal_modification(m.modification, m.scope, local) for m in member.mods),
+                ]
+                total = _merged(
+                    *(_prefix_modification(mod, prefix, local, self.values) for mod in written),
+                    replace(outer.entries.get(name, ir.EMPTY), redeclare=None),
+                )
+                fields = effective(resolved, member.scope)
+            except (FlattenError, EvaluationError):
+                continue
+            finally:
+                _PARAMETERS.reset(token)
+            self._read_parameters_early(fields, (*prefix, name), total, frozenset(fields.members))
+        return len(self.values) > before
+
+    def _early_binding(
+        self, member: Member, entry: ir.Modification, prefix: _Path, local: frozenset[str]
+    ) -> ir.Expr | None:
+        """What binds a parameter: from outside, else an ``extends`` clause, else its own.
+
+        ``entry`` is the modification from outside, already with flat names. A parameter
+        with no binding stands on its ``start``, as in `_leaf`.
+        """
+        # Weakest first, as `_merged` takes them: the declaration, then each `extends` clause.
+        written = [(member.component.modification, member.scope)]
+        written += [(mod.modification, mod.scope) for mod in member.mods]
+        value = entry.value
+        for modification, scope in reversed(written):
+            if value is None:
+                value = self._early_value(modification.value, scope, prefix, local)
+        if value is not None or member.component.variability != "parameter":
+            return value
+        value = entry.entries.get("start", ir.EMPTY).value
+        for modification, scope in reversed(written):
+            if value is None:
+                start = modification.entries.get("start", ir.EMPTY).value
+                value = self._early_value(start, scope, prefix, local)
+        return value
+
+    def _early_value(
+        self, value: ir.Expr | None, scope: Scope, prefix: _Path, local: frozenset[str]
+    ) -> ir.Expr | None:
+        """A binding written in a class, with flat names, or None when it cannot be read yet."""
+        if value is None:
+            return None
+        try:
+            literal = _literal_modification(ir.Modification(value=value), scope, local).value
+            if literal is None:
+                return None
+            return _prefix_expr(literal, prefix, local, strict=False, values=self.values)
+        except (FlattenError, EvaluationError):
+            return None
 
     def _record_binding(
         self, outer: ir.Modification, merged: Effective, found: Found, prefix: _Path
@@ -2623,8 +3010,15 @@ class _Flattener:
         # a transistor's heat port), so every unconditional member has to be in -- and the parameter
         # values resolved among themselves -- before a condition can be evaluated.
         started = len(self.variables)
-        conditional: list[tuple[str, Member]] = []
         for name, member in merged.members.items():
+            if member.component.dimensions:
+                self.ranks[*prefix, name] = len(member.component.dimensions)
+        self._read_parameters_early(merged, prefix, outer, local)
+        conditional: list[tuple[str, Member]] = []
+        declared: set[str] = set()
+        late: list[tuple[ir.Equal, Scope]] = []
+        for name, member in merged.members.items():
+            declared.add(name)
             if member.component.scoping == "outer":
                 # An `outer` declares nothing. It named something further out, `_scoping`
                 # found what, and every reference to it now resolves there instead.
@@ -2632,15 +3026,32 @@ class _Flattener:
             if member.component.condition is not None:
                 conditional.append((name, member))
                 continue
-            self._component(
-                member,
-                (*prefix, name),
-                outer.entries.get(name, ir.EMPTY),
-                floor,
-                local,
-                writer=scope,
-                inners=visible,
-            )
+            entry = outer.entries.get(name, ir.EMPTY)
+            binding = _binding_on_later_member(member, entry, local - declared)
+            if binding is not None:
+                # `Real is[m] = plug_sp.pin.i` above the declaration of `plug_sp`: the binding
+                # is an equation, read below once every member of the class exists.
+                late.append((ir.Equal(ir.Ref((name,)), binding), member.scope))
+                stripped = replace(member.component.modification, value=None)
+                placed = replace(member, component=replace(member.component, modification=stripped))
+            else:
+                placed = member
+            try:
+                self._component(
+                    placed,
+                    (*prefix, name),
+                    outer.entries.get(name, ir.EMPTY),
+                    floor,
+                    local,
+                    writer=scope,
+                    inners=visible,
+                )
+            except _ShapeNotKnownYetError as failure:
+                if failure.path != (*prefix, name):
+                    raise
+                # `extends MIMO(final nin = m)` with `m` declared below: `u[nin]` waits for
+                # the members after it, like a member with a condition.
+                conditional.append((name, member))
         self._resolve_parameter_values(started)
         for name, member in conditional:
             self._component(
@@ -2652,6 +3063,8 @@ class _Flattener:
                 writer=scope,
                 inners=visible,
             )
+        for equation, writer in late:
+            self._equation(equation, prefix, local, scope=writer, outer=resolved_outer)
         for equation in merged.equations:
             writer = merged.writers.get(id(equation), inner)
             self._equation(equation, prefix, local, scope=writer, outer=resolved_outer)
@@ -2726,6 +3139,7 @@ class _Flattener:
                 _prefix_expr(resolved, path[:-1], local, values=self.values),
                 self.values,
                 f"the condition on {'.'.join(path)!r}",
+                component.span,
             )
             if not held:
                 self.disabled.add(path)
@@ -2832,14 +3246,18 @@ class _Flattener:
         """
         component = member.component
         here = path[:-1]
-        sizes = [
-            _integer(
-                _prefix_expr(dimension, here, local, values=self.values),
-                self.values,
-                f"the shape of {'.'.join(path)!r}",
-            )
-            for dimension in component.dimensions
-        ]
+        try:
+            sizes = [
+                _integer(
+                    _prefix_expr(dimension, here, local, values=self.values),
+                    self.values,
+                    f"the shape of {'.'.join(path)!r}",
+                    component.span,
+                )
+                for dimension in component.dimensions
+            ]
+        except FlattenError as failure:
+            raise _ShapeNotKnownYetError(str(failure), path) from None
         if any(size < 0 for size in sizes):
             raise FlattenError(f"{'.'.join(path)!r} has a negative dimension: {sizes}")
         # Remember the shape under the flat path, so an equation written between whole arrays
@@ -2855,8 +3273,20 @@ class _Flattener:
         token = _PARAMETERS.set(view)
         try:
             inlined = _literal_modification(component.modification, member.scope, local)
+            # `extends Base(final T = fill(293.15, m))` binds the same array from the clause:
+            # it is shaped and indexed like the declaration's own binding.
+            inherited = [
+                replace(mod, modification=_literal_modification(mod.modification, mod.scope, local))
+                for mod in member.mods
+            ]
         finally:
             _PARAMETERS.reset(token)
+        inherited = [
+            replace(
+                mod, modification=_shape_modification(mod.modification, tuple(sizes), path, view)
+            )
+            for mod in inherited
+        ]
         if inlined.value is not None and "cat" in _call_names(inlined.value):
             here_shapes = {
                 key[len(here) :]: shape
@@ -2864,6 +3294,11 @@ class _Flattener:
                 if len(key) > len(here) and key[: len(here)] == here
             }
             inlined = replace(inlined, value=_expand_cat(inlined.value, here_shapes))
+        # `phase[m] = -symmetricOrientation(m)` inlines to a comprehension under the minus:
+        # it becomes its array here, so the element loop below reads `-` of one element.
+        inlined = _expanded_comprehensions(inlined, view)
+        if inlined.value is not None:
+            inlined = replace(inlined, value=_spread_local(inlined.value, here, local, view))
         shaped = _shape_modification(inlined, tuple(sizes), path, view)
         scalar = replace(component, dimensions=(), modification=shaped)
         # A binding that is an expression over whole arrays -- `C = A * dx / k` -- is read out
@@ -2874,6 +3309,8 @@ class _Flattener:
             for key, shape in self.shapes.items()
             if len(key) > len(here) and key[: len(here)] == here
         }
+        mods = (shaped, outer, *(m.modification for m in inherited))
+        local_shapes.update(self._later_arrays(mods, here, tuple(sizes), local_shapes))
         array_binding = False
         if shaped.value is not None and not isinstance(shaped.value, ir.Array):
             try:
@@ -2888,14 +3325,49 @@ class _Flattener:
                 one = replace(shaped, value=_element(shaped.value, indices, local_shapes))
                 scalar = replace(component, dimensions=(), modification=one)
             self._component(
-                replace(member, component=_element_of(scalar, indices, path)),
+                replace(
+                    member,
+                    component=_element_of(scalar, indices, path, local_shapes),
+                    mods=tuple(
+                        replace(
+                            mod,
+                            modification=_index_modification(
+                                mod.modification, indices, path, local_shapes
+                            ),
+                        )
+                        for mod in inherited
+                    ),
+                ),
                 (*here, element(component.name, indices)),
-                _index_modification(outer_shaped, indices, path),
+                _index_modification(outer_shaped, indices, path, self.shapes),
                 floor,
                 local,
                 writer=writer,
                 inners=inners,
             )
+
+    def _later_arrays(
+        self,
+        mods: Sequence[ir.Modification],
+        here: _Path,
+        sizes: tuple[int, ...],
+        known: Mapping[_Path, tuple[int, ...]],
+    ) -> dict[_Path, tuple[int, ...]]:
+        """The shape of each array that binds an array of ``sizes`` and is declared after it.
+
+        ``T[m] = T_ref``, with ``T_ref[m]`` declared after ``T``: the two shapes are the same,
+        or the binding is not legal, so the later array is read with the shape of this one.
+        """
+        found: dict[_Path, tuple[int, ...]] = {}
+        for mod in mods:
+            match mod.value:
+                case ir.Ref(parts=(name,)) if (name,) not in known and self.ranks.get(
+                    (*here, name)
+                ) == len(sizes):
+                    found[name,] = sizes
+                case _:
+                    pass
+        return found
 
     def _scalar_statements(self, statement: ir.Statement) -> tuple[ir.Statement, ...]:
         """A ``when`` assignment to a whole array, as one assignment per element (#3).
@@ -2996,7 +3468,7 @@ class _Flattener:
                 value = evaluate(binding, self.values)
             except EvaluationError:
                 value = None
-            if isinstance(value, (bool, int, float)):
+            if isinstance(value, (bool, int, float, str)):
                 self.values[name] = value
         elif variability == "parameter":
             # A parameter with no binding takes its `start` value: the specification lets a parameter
@@ -3009,7 +3481,7 @@ class _Flattener:
                     value = evaluate(start_value, self.values)
                 except EvaluationError:
                     value = None
-                if isinstance(value, (bool, int, float)):
+                if isinstance(value, (bool, int, float, str)):
                     self.values[name] = value
         if binding is not None and variability not in ("parameter", "constant"):
             # A declaration equation on a non-constant is an ordinary equation.
@@ -3156,9 +3628,13 @@ class _Flattener:
         is not, so this is where their reductions become the arithmetic the emitter can read.
         """
         written = _literals(node, scope, local)
-        prefixed = _prefix_expr(
-            _inline_calls(written, scope), prefix, local, values=self.values, outer=outer
-        )
+        # A function body reads the parameters of this instance by the names the class writes.
+        token = _PARAMETERS.set(_LocalValues(self.values, prefix, local))
+        try:
+            inlined = _inline_calls(written, scope)
+        finally:
+            _PARAMETERS.reset(token)
+        prefixed = _prefix_expr(inlined, prefix, local, values=self.values, outer=outer)
         # Then any array constructor (`zeros(n)`, `identity(n)`) becomes its literal array, the way a
         # declaration expands one -- its size arguments are structural and known here, so a forced
         # linear system `der(x) = A * x + ones(n)` reads as the arithmetic it stands for.
@@ -3339,7 +3815,9 @@ class _Flattener:
             }
             shapes = {".".join(path): shape for path, shape in self.shapes.items()}
             constants = {
-                name: int(value) for name, value in self.values.items() if float(value).is_integer()
+                name: int(value)
+                for name, value in self.values.items()
+                if not isinstance(value, str) and float(value).is_integer()
             }
             written = [
                 ir.Equal(
@@ -3751,7 +4229,14 @@ class _Flattener:
 
     # -- connect expansion ------------------------------------------------------------
 
-    def _connector_leaves(self, found: Found, scope: Scope) -> list[_ConnectorLeaf]:
+    def _connector_leaves(
+        self, found: Found, scope: Scope, path: _Path | None = None
+    ) -> list[_ConnectorLeaf]:
+        """The scalar variables of a connector, each as a path relative to the connector.
+
+        ``path`` is the flat path of the instance. With it, an array member (``Pin pin[m]`` in
+        a plug) gives one group of leaves per element, named as the declaration named them.
+        """
         if _signal_base(found, scope) is not None:
             # A signal connector is its own single scalar leaf: no fields to walk, the connector
             # instance *is* the variable (an empty relative path). Its causality is the class's,
@@ -3759,16 +4244,25 @@ class _Flattener:
             return [_ConnectorLeaf((), "none", found.cls.causality)]
         leaves: list[_ConnectorLeaf] = []
         for name, member in effective(found, scope).members.items():
+            if member.component.variability in {"parameter", "constant"}:
+                # `parameter Integer m` in a plug is a value of each instance, not a variable
+                # a connection sets: an equation `a.m = b.m` would have nothing to compute.
+                continue
             resolved = member.scope.resolve(member.component.type_name)
-            if isinstance(resolved, Found) and resolved.cls.restriction != "type":
-                leaves.extend(
-                    _ConnectorLeaf((name, *leaf.path), leaf.kind, leaf.causality)
-                    for leaf in self._connector_leaves(resolved, member.scope)
-                )
-            else:
-                leaves.append(
-                    _ConnectorLeaf((name,), member.component.connector, member.component.causality)
-                )
+            shape = None if path is None else self.shapes.get((*path, name))
+            for own in [element(name, i) for i in _indices(shape)] if shape else [name]:
+                if isinstance(resolved, Found) and resolved.cls.restriction != "type":
+                    below = None if path is None else (*path, own)
+                    leaves.extend(
+                        _ConnectorLeaf((own, *leaf.path), leaf.kind, leaf.causality)
+                        for leaf in self._connector_leaves(resolved, member.scope, below)
+                    )
+                else:
+                    leaves.append(
+                        _ConnectorLeaf(
+                            (own,), member.component.connector, member.component.causality
+                        )
+                    )
         return leaves
 
     def expand_connections(self) -> None:
@@ -3806,7 +4300,7 @@ class _Flattener:
             top = len(path) == 1
             if not top and (path[0],) in self.connectors:
                 continue
-            for leaf in self._connector_leaves(found, Scope(self.program)):
+            for leaf in self._connector_leaves(found, Scope(self.program), path):
                 flat = (*path, *leaf.path)
                 if leaf.kind != "flow" or flat in seen:
                     continue
@@ -3826,10 +4320,10 @@ class _Flattener:
         """
         scope = Scope(self.program)
         first_path = endpoints[0][0]
-        leaves = self._connector_leaves(self.connectors[first_path], scope)
+        leaves = self._connector_leaves(self.connectors[first_path], scope, first_path)
         reference = sorted(leaf.shape for leaf in leaves)
         for path, _ in endpoints[1:]:
-            other = self._connector_leaves(self.connectors[path], scope)
+            other = self._connector_leaves(self.connectors[path], scope, path)
             if sorted(leaf.shape for leaf in other) != reference:
                 first = self.connectors[first_path].cls.name
                 second = self.connectors[path].cls.name
@@ -3857,7 +4351,7 @@ class _Flattener:
             drives: ir.Causality = "output" if role == "inside" else "input"
             driving += [
                 ".".join((*path, *leaf.path))
-                for leaf in self._connector_leaves(self.connectors[path], scope)
+                for leaf in self._connector_leaves(self.connectors[path], scope, path)
                 if leaf.causality == drives
             ]
         if len(driving) > 1:
@@ -4028,7 +4522,7 @@ def _lower_samples(
     return tuple(lowered), tuple(added), tuple(seeded)
 
 
-def _expand_inside(node: ir.Expr, values: Mapping[str, float]) -> ir.Expr:  # noqa: PLR0911 - one case per node type
+def _expand_inside(node: ir.Expr, values: Mapping[str, Value]) -> ir.Expr:  # noqa: PLR0911 - one case per node type
     """``node`` with each comprehension whose ranges can be read expanded; the rest unchanged."""
     match node:
         case ir.Comprehension():
@@ -4046,11 +4540,14 @@ def _expand_inside(node: ir.Expr, values: Mapping[str, float]) -> ir.Expr:  # no
             return ir.IfExpr(
                 condition, _expand_inside(then, values), _expand_inside(otherwise, values)
             )
+        case ir.Array(elements=elements):
+            # `{{f(k) for k in 1:m}, {g(k) for k in 1:m}}`: a matrix written row by row.
+            return ir.Array(tuple(_expand_inside(e, values) for e in elements))
         case _:
             return node
 
 
-def _expanded_comprehensions(mod: ir.Modification, values: Mapping[str, float]) -> ir.Modification:
+def _expanded_comprehensions(mod: ir.Modification, values: Mapping[str, Value]) -> ir.Modification:
     """Each comprehension in a modification's values, as the array it stands for.
 
     An inlined call can return one (``symmetricOrientation`` writes ``{... for k in 1:m}``), and
@@ -4064,7 +4561,7 @@ def _expanded_comprehensions(mod: ir.Modification, values: Mapping[str, float]) 
     return replace(mod, value=value, entries=entries)
 
 
-class _LocalValues(Mapping[str, float]):
+class _LocalValues(Mapping[str, Value]):
     """The known parameter values, read by the names the enclosing class writes.
 
     A call in a binding is inlined before its names are prefixed, so ``so(m)`` inside component
@@ -4072,7 +4569,7 @@ class _LocalValues(Mapping[str, float]):
     name is looked up under the instance path; any other key is looked up as written.
     """
 
-    def __init__(self, values: Mapping[str, float], here: _Path, local: frozenset[str]) -> None:
+    def __init__(self, values: Mapping[str, Value], here: _Path, local: frozenset[str]) -> None:
         self.known = values
         self.here = here
         self.local = local
@@ -4080,7 +4577,7 @@ class _LocalValues(Mapping[str, float]):
     def _key(self, key: str) -> str:
         return ".".join((*self.here, key)) if key.split(".", 1)[0] in self.local else key
 
-    def __getitem__(self, key: str) -> float:
+    def __getitem__(self, key: str) -> Value:
         return self.known[self._key(key)]
 
     def __contains__(self, key: object) -> bool:
@@ -4118,7 +4615,7 @@ def _fold_strings(node: ir.Expr) -> ir.Expr:  # noqa: PLR0911 - one case per nod
             return node
 
 
-def _resolve_strings(flat: FlatModel, values: Mapping[str, float]) -> FlatModel:
+def _resolve_strings(flat: FlatModel, values: Mapping[str, Value]) -> FlatModel:
     """Each String parameter or constant as its literal, substituted and folded away.
 
     A String cannot enter the parameter vector, which holds floats. Its uses are comparisons

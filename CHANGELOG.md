@@ -6,6 +6,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- A polyphase model from the Modelica Standard Library flattens: a plug (`Pin pin[m]` in a
+  connector), `plug.pin[:].v`, `sum(resistor.loss)` over an array of components, and an array
+  parameter given to an array of components (`resistor[m](R = R)`) are read element by element.
+- A parameter may be declared after the component, the array shape or the binding that reads it.
+- A condition may compare a String parameter: `Star star if terminalConnection <> "D"`.
+- A function may bind a local to the locals above it and to `size(x, 1)` of its argument.
+- A shape, a condition or a subscript that cannot be evaluated names its source line.
 - An engine run whose output does not fit the first buffer is no longer integrated twice. A run with
   many events on a coarse grid takes about half the time.
 - An engine run with more than 4,096 events keeps all of them. Before, `result.events` and
