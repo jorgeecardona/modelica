@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- The docs show the error of the engine on HIRES, E5, Robertson and VanDerPol for each
+  `tolerance` from 1e-4 to 1e-8: at most 4.4 times `absolute + tolerance * |y|`. A test asserts at
+  most 20. `moon run :bench` measures the engine and E5 too.
 - A polyphase model from the Modelica Standard Library flattens: a plug (`Pin pin[m]` in a
   connector), `plug.pin[:].v`, `sum(resistor.loss)` over an array of components, and an array
   parameter given to an array of components (`resistor[m](R = R)`) are read element by element.

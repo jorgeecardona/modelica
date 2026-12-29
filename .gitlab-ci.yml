@@ -113,7 +113,7 @@ engine-wheel:
     - VIRTUAL_ENV=/tmp/check uv pip install "$(ls dist-engine/*.whl)[sim]" pytest
     # Out of the source tree, so the import is the installed wheel and not src/.
     - cd /tmp && /tmp/check/bin/python -c "from modelica.sim import engine; assert engine.installed(), 'no engine in the wheel'"
-    - cd "$CI_PROJECT_DIR" && /tmp/check/bin/python -m pytest -q -p no:cacheprovider tests/test_vm.py -m "not slow" -k "engine"
+    - cd "$CI_PROJECT_DIR" && /tmp/check/bin/python -m pytest -q -p no:cacheprovider tests/test_vm.py tests/test_tolerance.py -m "not slow" -k "engine"
   artifacts:
     paths:
       - dist-engine
@@ -135,7 +135,7 @@ engine-wheel-arm64:
     - uv venv --python /opt/python/cp312-cp312/bin/python /tmp/check
     - VIRTUAL_ENV=/tmp/check uv pip install "$(ls dist-engine/*.whl)[sim]" pytest
     - cd /tmp && /tmp/check/bin/python -c "from modelica.sim import engine; assert engine.installed(), 'no engine in the wheel'"
-    - cd "$CI_PROJECT_DIR" && /tmp/check/bin/python -m pytest -q -p no:cacheprovider tests/test_vm.py -m "not slow" -k "engine"
+    - cd "$CI_PROJECT_DIR" && /tmp/check/bin/python -m pytest -q -p no:cacheprovider tests/test_vm.py tests/test_tolerance.py -m "not slow" -k "engine"
 
 # The Windows wheel: the engine cross-compiled with mingw-w64 on Linux, then packed with
 # MODELICA_ENGINE_LIBRARY. The engine does not link Python, so no Windows Python is needed.
@@ -181,7 +181,7 @@ engine-wheel-macos:
     - uv venv --python 3.12 /tmp/check
     - VIRTUAL_ENV=/tmp/check uv pip install "$(ls dist-engine/*.whl)[sim]" pytest
     - cd /tmp && /tmp/check/bin/python -c "from modelica.sim import engine; assert engine.installed(), 'no engine in the wheel'"
-    - cd "$CI_PROJECT_DIR" && /tmp/check/bin/python -m pytest -q -p no:cacheprovider tests/test_vm.py -m "not slow" -k "engine"
+    - cd "$CI_PROJECT_DIR" && /tmp/check/bin/python -m pytest -q -p no:cacheprovider tests/test_vm.py tests/test_tolerance.py -m "not slow" -k "engine"
   artifacts:
     paths:
       - dist-engine

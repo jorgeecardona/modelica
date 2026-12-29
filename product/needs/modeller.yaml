@@ -65,6 +65,8 @@ needs:
     sources:
       - {kind: secondary, date: 2026-12-28, who: performance study,
          locator: "HIRES error is 4 to 12 times tolerance on the engine; scripts/bench.py does not run the engine"}
+    proofs:
+      - "test:tests/test_tolerance.py::test_the_engine_error_is_at_most_20_tolerances"
 
   - id: MO-8
     text: >

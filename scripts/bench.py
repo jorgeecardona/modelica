@@ -1,21 +1,23 @@
-"""A work-precision diagram: achieved error against CPU time, swept over tolerances.
+"""Measure the error and the CPU time of each integrator on four stiff models, for each tolerance.
 
-`docs/ideas/benchmarks.md:8` gives the argument for this shape rather than any other. A
-throughput number cannot compare a stiff solver with an explicit one -- on `Robertson` an
-explicit method takes 10^7 to 10^8 steps where a stiff one takes a few hundred -- so the only
-comparison that means anything is *how much time did it cost to reach how much error*.
+Run it with ``moon run :bench``, or directly. It prints one table for each model and, with
+``--out``, writes the same numbers as JSON.
 
-Run it with ``moon run :bench``, or directly. It prints a table and writes the same numbers as
-JSON so a later run can be diffed against an earlier one.
+The methods are the engine (Radau on the precompiled Rust engine) and SciPy's Radau, BDF and
+LSODA. The engine rows are left out when no engine is installed and ``rustc`` cannot build one.
 
-**The error axis needs a reference, and where the reference comes from decides what the
-diagram is worth.** The Bari IVP test set publishes high-precision solutions for both problems
-here, and using those would make the error axis absolute. This harness does not have them: it
-computes its own reference at `REFERENCE` tolerance, with a *different* method from the ones
-under test, and cross-checks two methods against each other at that tolerance before using it.
-That measures agreement rather than truth. It is enough to compare three solvers on one
-problem and not enough to claim conformance to a published figure, and every table it prints
-says so.
+**The error is counted in tolerances.** A run at ``tolerance`` and ``absolute`` asks the
+integrator to keep the error of each state ``y`` below ``absolute + tolerance * |y|``. The
+column ``x tol`` is the largest error divided by that number, over every state and every output
+instant. ``absolute`` is equal to ``tolerance`` unless the model sets it (E5 does).
+
+**The reference is computed here.** It is Radau at ``REFERENCE`` tolerance. LSODA at the same
+tolerance is the witness: the column ``ref`` is the distance between the two, in the same unit.
+The error against the true solution is at most ``x tol`` plus ``ref`` when one of the two is
+exact to that distance. This measures agreement between two methods. It is not a comparison
+with the published solutions of the Bari test set.
+
+``tests/test_tolerance.py`` asserts ``x tol + ref <= 20`` for the engine. It asserts no time.
 """
 
 from __future__ import annotations
@@ -23,16 +25,18 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import shutil
 import time
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
 from modelica.ir.causalize import causalize
 from modelica.lang import parse
-from modelica.sim import flatten
+from modelica.sim import engine, flatten
 from modelica.sim.solve import simulate
 
 if TYPE_CHECKING:
@@ -40,53 +44,67 @@ if TYPE_CHECKING:
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
-#: The tolerance the reference solution is computed at, and the two methods that have to
-#: agree there before it is believed.
+#: The tolerance of the reference solution, and the two methods that compute it. The first is
+#: the reference. The second is the witness.
 REFERENCE = 1e-12
 WITNESSES = ("Radau", "LSODA")
 
-#: What is swept. Coarse enough to be run often; the shape of a work-precision curve is
-#: visible over four decades and does not need eight.
-TOLERANCES = (1e-4, 1e-6, 1e-8, 1e-10)
+#: The name of the engine row. It is Radau with ``backend="engine"``.
+ENGINE = "engine"
 SCIPY = ("Radau", "BDF", "LSODA")
 
-METHODS = SCIPY
+TOLERANCES = (1e-4, 1e-5, 1e-6, 1e-7, 1e-8)
 
-#: A reference has to be this many times tighter than the tightest point it is the reference
-#: *for*. Ten is modest and it is the rule that decides how deep each sweep below can go.
-MARGIN = 10.0
 
-#: Stage 1 of `docs/ideas/benchmarks.md:84`: the two problems that are in a published test set
-#: *and* already in this corpus, with the horizon each is swept over.
+@dataclass(frozen=True)
+class Problem:
+    """One model of the sweep: how far it runs, and where its error is measured."""
+
+    stop: float
+    absolute: float | None = None
+    """The absolute tolerance of every run. ``None`` makes it equal to the tolerance."""
+
+    spacing: Literal["linear", "log"] = "linear"
+    """How the output instants are spread over ``0 .. stop``."""
+
+    tolerances: tuple[float, ...] = TOLERANCES
+
+    def grid(self, points: int) -> np.ndarray:
+        """The output instants: ``points`` of them, ``0`` and ``stop`` included."""
+        if self.spacing == "linear":
+            return np.linspace(0.0, self.stop, points)
+        # A log grid cannot hold 0. It starts 18 decades below `stop`.
+        decades = np.geomspace(self.stop * 1e-18, self.stop, points - 1)
+        return np.concatenate(([0.0], decades))
+
+    def floor(self, tolerance: float) -> float:
+        """The absolute tolerance of a run at ``tolerance``."""
+        return tolerance if self.absolute is None else self.absolute
+
+
+#: The four models of need MO-7.
 #:
-#: `Robertson` runs to 1e4 rather than the test set's 1e11 -- the model has no scaling for the
-#: long tail and the transient is over long before. It is cheap: 0.02 s at rtol 1e-4 and
-#: 0.23 s at 1e-10.
+#: `Robertson` runs to 1e4, not to the 1e11 of the Bari test set: the transient ends long before.
 #:
-#: `VanDerPol` runs to 20 and not to its own `.toml`'s 3000, and that horizon is a measurement
-#: rather than a preference. At mu = 1000 the period is about 1600, so 3000 is two relaxation
-#: cycles and it costs 118 s at rtol 1e-4 alone; at 1e-10 a *tenth* of one cycle costs 265 s.
-#: A sweep of three methods over four tolerances at that horizon is hours. Twenty seconds of
-#: simulated time is the first sharp corner and it is 0.75 s to 16.5 s, which is a sweep
-#: somebody will actually run.
-#: How deep each sweep goes is measured, not chosen, and the two problems differ. A reference
-#: computed here agrees with itself to 4.7e-11 relative on `Robertson` and only 1.6e-8 on
-#: `VanDerPol` -- whose states are order 2 and 4.5, so that is not a scaling artefact. Divided
-#: by `MARGIN` that supports 1e-8 and 1e-6 respectively, and no further. Anything deeper on
-#: either needs the Bari published values.
-PROBLEMS: dict[str, tuple[float, tuple[float, ...]]] = {
-    "Robertson": (1.0e4, (1e-4, 1e-6, 1e-8)),
-    "VanDerPol": (20.0, (1e-4, 1e-5, 1e-6)),
-    # Stage 2 of `docs/ideas/benchmarks.md`. HIRES is *mildly* stiff -- three decades of
-    # eigenvalue spread against Robertson's nine -- so it is where an explicit method is still
-    # in the race, which is the comparison neither stage-1 problem offers. Its horizon is the
-    # one the Bari test set uses, and unlike the other two its end point has a published
-    # answer, so this row's error axis can be checked against somebody else's arithmetic.
-    "HIRES": (321.8122, (1e-4, 1e-6, 1e-8)),
+#: `VanDerPol` (mu = 1000) runs to 20, not to the 3000 of its `.toml`. The period is about 1600,
+#: and SciPy's Radau needs 118 s for 3000 at tolerance 1e-4. At 20 the solution has passed its
+#: first sharp corner.
+#:
+#: `HIRES` runs to 321.8122, the end point of the Bari test set.
+#:
+#: `E5` runs to 1e13 with ``absolute = 1.7e-24``, the values of the Bari test set. Its states
+#: span 1e-3 to 1e-291, so one number cannot be both tolerances. Its instants are log-spaced
+#: because the solution moves over 18 decades of time.
+PROBLEMS: dict[str, Problem] = {
+    "HIRES": Problem(stop=321.8122),
+    "E5": Problem(stop=1.0e13, absolute=1.7e-24, spacing="log"),
+    "Robertson": Problem(stop=1.0e4),
+    "VanDerPol": Problem(stop=20.0),
 }
 
 
 def system(stem: str) -> System:
+    """The model ``examples/models/<stem>.mo``, flattened and causalized."""
     model = EXAMPLES / "models" / f"{stem}.mo"
     spec = tomllib.loads(model.with_suffix(".toml").read_text(encoding="utf-8"))
     sources = [
@@ -97,32 +115,11 @@ def system(stem: str) -> System:
     return causalize(flatten(sources, stem))
 
 
-def reference(
-    model: System, stop: float, grid: np.ndarray, tolerances: tuple[float, ...]
-) -> np.ndarray:
-    """The answer the error axis is measured against, and a check that it is one.
-
-    Two methods at `REFERENCE`, compared *relative to the size of the states*, and against the
-    **tightest** tolerance the sweep will ask for divided by `MARGIN`. The first version of
-    this compared an absolute difference against the loosest tolerance, which is wrong twice:
-    a reference has to be better than the best point it grades, not than the worst, and a
-    difference of 7e-8 means nothing until you know whether the state is 1 or 1e6.
-    """
-    answers = [
-        sampled(once(model, stop, grid, method, REFERENCE)[0], model, grid) for method in WITNESSES
-    ]
-    scale = np.maximum(np.abs(answers[0]), 1.0)
-    spread = float(np.abs((answers[0] - answers[1]) / scale).max())
-    allowed = min(tolerances) / MARGIN
-    if spread > allowed:
-        message = (
-            f"{model.name}: the two reference methods disagree by {spread:.2e} relative,"
-            f" and the tightest point asked for is {min(tolerances):.0e} -- a reference has to"
-            f" be {MARGIN:.0f}x better than that ({allowed:.1e}). Loosen the sweep or bring a"
-            " published reference."
-        )
-        raise SystemExit(message)
-    return answers[0]
+def methods() -> tuple[str, ...]:
+    """The rows of each table: the engine first when one can run, then the SciPy methods."""
+    if engine.installed() is None and shutil.which("rustc") is None:
+        return SCIPY
+    return (ENGINE, *SCIPY)
 
 
 def sampled(result: Any, model: System, grid: np.ndarray) -> np.ndarray:
@@ -132,58 +129,85 @@ def sampled(result: Any, model: System, grid: np.ndarray) -> np.ndarray:
 
 
 def once(
-    model: System, stop: float, grid: np.ndarray, method: str, tolerance: float
+    model: System, problem: Problem, grid: np.ndarray, method: str, tolerance: float
 ) -> tuple[Any, int]:
-    """One run, by whichever path the method names, and how many steps it took.
+    """Run ``model`` once and return the result and the number of steps.
 
-    The step count is exact for the fused loop, which counts them, and approximate for the
-    SciPy path, where the only thing available is the length of the returned trajectory --
-    the union of the solver's own steps with the requested output grid. At 51 output points
-    against hundreds of steps the union is the steps and the column is honest; at a coarse
-    tolerance where a method takes fewer steps than there are output points, it is not, and
-    that is why the fused column is the one that reports the real number.
+    ``method`` is `ENGINE` or a SciPy name. A SciPy name always runs on SciPy. The step count
+    of the engine is exact. For SciPy it is the number of rows of the result, which also holds
+    the output instants.
     """
+    on_engine = method == ENGINE
     result = simulate(
-        model, stop=stop, times=grid, tolerance=tolerance, absolute=tolerance, method=method
+        model,
+        stop=problem.stop,
+        times=grid,
+        tolerance=tolerance,
+        absolute=problem.floor(tolerance),
+        method="Radau" if on_engine else method,
+        backend="engine" if on_engine else "python",
     )
-    return result, len(result.time)
+    steps = result.stats.steps if result.stats is not None else len(result.time)
+    return result, steps
+
+
+def reference(model: System, problem: Problem, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The reference states and the witness states, both at `REFERENCE` tolerance.
+
+    The reference runs on the engine when one is installed, else on SciPy.
+    """
+    first, second = (
+        simulate(
+            model,
+            stop=problem.stop,
+            times=grid,
+            tolerance=REFERENCE,
+            absolute=problem.floor(REFERENCE),
+            method=method,
+        )
+        for method in WITNESSES
+    )
+    return sampled(first, model, grid), sampled(second, model, grid)
+
+
+def in_tolerances(got: np.ndarray, truth: np.ndarray, problem: Problem, tolerance: float) -> float:
+    """The largest error of ``got``, divided by ``absolute + tolerance * |truth|``."""
+    allowed = problem.floor(tolerance) + tolerance * np.abs(truth)
+    return float((np.abs(got - truth) / allowed).max())
 
 
 def measure(
     model: System,
-    stop: float,
+    problem: Problem,
     grid: np.ndarray,
     method: str,
     tolerance: float,
     truth: np.ndarray,
-    repeats: int,
+    witness: np.ndarray,
+    repeats: int = 1,
 ) -> dict[str, float]:
-    """One point of one curve: the time it took and the error it reached.
+    """One row of a table: the error of one method at one tolerance, and its best time.
 
-    Best of ``repeats`` rather than the mean. A benchmark on a shared laptop measures the
-    machine's worst interruptions as much as the code; the minimum is the closest thing to
-    the run with nothing else happening.
-
-    The minimum is also what keeps the fused column honest in the other direction. Its first
-    call compiles -- tens of seconds -- and every call after it does not, so the mean of three
-    would report a compile that a real run pays once per process and never inside a sweep.
-    The compile is a real cost and it is reported separately rather than smeared into the
-    per-run number.
+    ``seconds`` is the smallest of ``repeats`` runs, because other work on the machine only
+    makes a run slower. ``times_tolerance`` and ``reference_spread`` are the columns ``x tol``
+    and ``ref`` of the module docstring.
     """
     times: list[float] = []
     started = time.perf_counter()
-    answer, steps = once(model, stop, grid, method, tolerance)
+    answer, steps = once(model, problem, grid, method, tolerance)
     times.append(time.perf_counter() - started)
     for _ in range(repeats - 1):
         started = time.perf_counter()
-        once(model, stop, grid, method, tolerance)
+        once(model, problem, grid, method, tolerance)
         times.append(time.perf_counter() - started)
     got = sampled(answer, model, grid)
     scale = np.maximum(np.abs(truth), 1e-30)
     return {
         "tolerance": tolerance,
+        "absolute": problem.floor(tolerance),
         "seconds": min(times),
-        "first": times[0],
+        "times_tolerance": in_tolerances(got, truth, problem, tolerance),
+        "reference_spread": in_tolerances(witness, truth, problem, tolerance),
         "relative_error": float(np.abs((got - truth) / scale).max()),
         "absolute_error": float(np.abs(got - truth).max()),
         "steps": steps,
@@ -191,40 +215,44 @@ def measure(
 
 
 def run(repeats: int, points: int) -> dict[str, Any]:
+    """Print the table of every model and return the numbers."""
     machine = {
         "processor": platform.processor() or platform.machine(),
         "python": platform.python_version(),
         "platform": platform.platform(),
     }
+    rows = methods()
     print(f"machine   {machine['processor']}, python {machine['python']}")
     print(
-        f"reference {WITNESSES[0]} and {WITNESSES[1]} at rtol = atol = {REFERENCE:.0e},"
-        " computed here -- not the Bari published solution"
+        f"reference {WITNESSES[0]} at rtol = {REFERENCE:.0e}, computed here."
+        f" Witness: {WITNESSES[1]} at the same tolerance."
     )
     print(f"timing    best of {repeats}")
+    if ENGINE not in rows:
+        print("engine    not installed and no rustc to build it: no engine rows")
     print()
 
     collected: dict[str, Any] = {"machine": machine, "reference": REFERENCE, "problems": {}}
-    for stem, (stop, tolerances) in PROBLEMS.items():
+    for stem, problem in PROBLEMS.items():
         model = system(stem)
-        grid = np.linspace(0.0, stop, points)
-        truth = reference(model, stop, grid, tolerances)
-        print(f"{stem}, to t = {stop:g}, {len(model.states)} states")
-        print(f"  {'method':8s} {'rtol':>8s} {'seconds':>10s} {'rel error':>11s} {'steps':>7s}")
-        collected["problems"][stem] = {"stop": stop, "curves": {}}
-        for method in METHODS:
-            curve: list[dict[str, float]] = []
-            for tolerance in tolerances:
-                point = measure(model, stop, grid, method, tolerance, truth, repeats)
-                curve.append(point)
+        grid = problem.grid(points)
+        truth, witness = reference(model, problem, grid)
+        print(f"{stem}, to t = {problem.stop:g}, {len(model.states)} states")
+        print(
+            f"  {'method':8s} {'rtol':>8s} {'atol':>8s} {'seconds':>10s}"
+            f" {'x tol':>9s} {'ref':>9s} {'steps':>7s}"
+        )
+        collected["problems"][stem] = {"stop": problem.stop, "curves": {}}
+        for method in rows:
+            curve = [
+                measure(model, problem, grid, method, tolerance, truth, witness, repeats)
+                for tolerance in problem.tolerances
+            ]
+            for point in curve:
                 print(
-                    f"  {method:8s} {tolerance:8.0e} {point['seconds']:9.4f}s"
-                    f" {point['relative_error']:11.2e} {point['steps']:7.0f}"
-                    + (
-                        f"   (first call {point['first']:.1f}s: compiling)"
-                        if point["first"] > 2.0 * point["seconds"]
-                        else ""
-                    )
+                    f"  {method:8s} {point['tolerance']:8.0e} {point['absolute']:8.0e}"
+                    f" {point['seconds']:9.4f}s {point['times_tolerance']:9.3g}"
+                    f" {point['reference_spread']:9.2g} {point['steps']:7.0f}"
                 )
             collected["problems"][stem]["curves"][method] = curve
         print()
@@ -232,6 +260,7 @@ def run(repeats: int, points: int) -> dict[str, Any]:
 
 
 def main() -> None:
+    """Parse the command line, run the sweep and write the JSON file when asked."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--points", type=int, default=51)
