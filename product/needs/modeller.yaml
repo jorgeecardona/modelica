@@ -110,6 +110,8 @@ needs:
     sources:
       - {kind: secondary, date: 2026-12-29, who: jorge, locator: "pm session 2026-12-29",
          quote: "so, can we add examples for DBA transformers"}
+    proofs:
+      - "test:tests/test_dual_active_bridge.py::test_the_power_follows_the_phase_shift_and_the_losses_heat_the_transformer"
 
 milestones:
   - id: "0.5"

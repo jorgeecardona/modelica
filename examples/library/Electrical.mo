@@ -84,6 +84,27 @@ package Electrical "Minimal analog electrical components, after Modelica.Electri
     v = v_signal.signal;
   end SignalVoltage;
 
+  model HBridge "An ideal H-bridge switched at frequency f: v_ac is +v_dc or -v_dc, with no loss; on at t = 0 for |d| < 0.5"
+    Pin p "DC positive" annotation(Placement(transformation(extent = {{-94, 36}, {-86, 44}})));
+    Pin n "DC negative" annotation(Placement(transformation(extent = {{-94, -44}, {-86, -36}})));
+    Pin a "AC terminal a" annotation(Placement(transformation(extent = {{86, 36}, {94, 44}})));
+    Pin b "AC terminal b" annotation(Placement(transformation(extent = {{86, -44}, {94, -36}})));
+    parameter Real f(unit = "Hz") = 1000 "Switching frequency";
+    parameter Real d = 0 "Phase lag, as a fraction of half a period";
+    Real s "Switch state: 1 or -1";
+    Voltage v_dc "DC voltage, from p to n";
+    Voltage v_ac "AC voltage, from a to b";
+  equation
+    s = if cos(6.283185307179586 * f * time - 3.141592653589793 * d) >= 0 then 1 else -1;
+    v_dc = p.v - n.v;
+    v_ac = a.v - b.v;
+    v_ac = s * v_dc;
+    p.i = -s * a.i;
+    p.i + n.i = 0;
+    a.i + b.i = 0;
+    annotation(Icon(graphics = {Rectangle(extent = {{-86, 60}, {86, -60}}), Text(extent = {{-60, 20}, {60, -20}}, textString = "H"), Text(extent = {{-100.0, 82.0}, {100.0, 62.0}}, textString = "%name")}));
+  end HBridge;
+
   model Ground "Reference potential; every circuit needs exactly one"
     Pin p annotation(Placement(transformation(extent = {{-4.0, 86.0}, {4.0, 94.0}})));
   equation

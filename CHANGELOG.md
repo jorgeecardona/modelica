@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- New example `DualActiveBridge`: two H-bridges, a 100 kHz transformer with leakage
+  inductance, phase-shift control, and copper and core losses that heat it. A docs page shows
+  the waveforms and the power against the phase shift.
 - 113 of the 145 Modelica Standard Library examples of Analog, Machines and PowerConverters
   simulate on the engine (106 before): Analog 43 of 55, Machines 31 of 43, PowerConverters 39
   of 47. Each of the 30 that stop has a message with `file.mo:line:column`. 2 more only reach

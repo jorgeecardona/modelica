@@ -1,0 +1,36 @@
+summary = "A dual active bridge: the phase shift between two H-bridges sets the power through a 100 kHz transformer, whose losses heat it."
+teaches = ["ideal switches as state events", "phase-shift control of power", "leakage inductance, a lossy core and copper losses in one thermal mass"]
+requires = ["Electrical", "Thermal", "Magnetic", "Blocks"]
+
+[parse]
+classes = ["DualActiveBridge"]
+
+[flatten]
+model = "DualActiveBridge"
+states = ["leakage.i", "core.Phi", "transformer.T"]
+index = 1
+balanced = true
+
+# Assumptions: ideal switches (no loss, no dead time), constant DC voltages, a linear core with
+# eddy current loss, turns ratio 1. The lossless converter transfers
+# P = V1*V2*d*(1 - d)/(2*f*L) = 7500 W at d = 0.25, and its leakage current is between -25 A
+# and 25 A.
+[simulate]
+stop = 1e-4
+tolerance = 1e-9
+
+[[simulate.invariant]]
+expr = "bridge1.v_ac - 400*bridge1.s"
+value = 0.0
+atol = 1e-9
+
+[[simulate.invariant]]
+expr = "leakage.i"
+min = -26.0
+max = 26.0
+
+# The flux stays inside what the secondary bridge can drive: V2/(4*f*N) = 62.5 uWb.
+[[simulate.invariant]]
+expr = "core.Phi"
+min = -6.4e-5
+max = 6.4e-5

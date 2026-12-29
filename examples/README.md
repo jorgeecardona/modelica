@@ -191,6 +191,7 @@ above it needed, plus exactly one new capability.
 | `PIControl` | `input` and `output` connectors: a signal has a direction, and a loop | scipy |
 | `DCMotor` | two domains at once, and a component that holds components | scipy |
 | `Transformer` | a magnetic circuit between two electrical ones, with losses that heat the iron | scipy and energy |
+| `DualActiveBridge` | ideal switches as state events: phase-shift control through a lossy transformer | formula and energy |
 
 `Robertson` and `VanDerPol` are not physical-modelling examples. They are the classic
 Hairer-Wanner stiff test problems, and they are here to hold the solver honest.

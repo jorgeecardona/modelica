@@ -21,9 +21,11 @@ from modelica.build import (
     Real,
     alias,
     connect,
+    cos,
     der,
     flow,
     icon,
+    if_,
     mod,
     package,
     parameter,
@@ -185,6 +187,36 @@ class SignalVoltage(OnePort):
 
     def equations(self):
         yield self.v == self.v_signal.signal
+
+
+class HBridge(Model):
+    """An ideal H-bridge switched at frequency f: v_ac is +v_dc or -v_dc, with no loss; on at t = 0 for |d| < 0.5"""
+
+    p = Pin("DC positive", annotation=place([(-94, 36), (-86, 44)]))
+    n = Pin("DC negative", annotation=place([(-94, -44), (-86, -36)]))
+    a = Pin("AC terminal a", annotation=place([(86, 36), (94, 44)]))
+    b = Pin("AC terminal b", annotation=place([(86, -44), (94, -36)]))
+    f = parameter(Real, 1000, unit="Hz", doc="Switching frequency")
+    d = parameter(Real, 0, doc="Phase lag, as a fraction of half a period")
+    s = Real("Switch state: 1 or -1")
+    v_dc = Voltage("DC voltage, from p to n")
+    v_ac = Voltage("AC voltage, from a to b")
+
+    ICON = icon(
+        shape("Rectangle", extent=[(-86, 60), (86, -60)]),
+        shape("Text", extent=[(-60, 20), (60, -20)], textString="H"),
+        shape("Text", extent=[(-100.0, 82.0), (100.0, 62.0)], textString="%name"),
+    )
+
+    def equations(self):
+        phase = 6.283185307179586 * self.f * time - 3.141592653589793 * self.d
+        yield self.s == if_(cos(phase) >= 0, 1, -1)
+        yield self.v_dc == self.p.v - self.n.v
+        yield self.v_ac == self.a.v - self.b.v
+        yield self.v_ac == self.s * self.v_dc
+        yield self.p.i == -self.s * self.a.i
+        yield self.p.i + self.n.i == 0
+        yield self.a.i + self.b.i == 0
 
 
 class Ground(Model):

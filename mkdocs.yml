@@ -117,6 +117,7 @@ nav:
       - The shape of the equations: notebooks/structure.ipynb
       - Where the smoothness breaks: notebooks/events.ipynb
       - Roasting a batch: notebooks/roasting.ipynb
+      - A dual active bridge: notebooks/dual_active_bridge.ipynb
       - Enumerating the discrete half: notebooks/verifying.py
   - Internals:
     - The virtual machine:
