@@ -106,10 +106,12 @@ cabildo issues show <slug>
 | [Stages 2 and 3 of the benchmark: HIRES, E5, Ring Modulator, and ScalableTestSuite](10-08-2026-stages-2-and-3-of-the-benchmark-hires-e5-ring-modulator-and.md) | sim | story | L | probe | open | — |
 | [A TypeScript backend is a third dialect plus a port of radau.py, and it would put models in the browser](11-08-2026-a-typescript-backend-is-a-third-dialect-plus-a-port-of-radau.md) | sim | idea | L | probe | open | — |
 | [24 electrical examples stop on an initial equation that is not an explicit value for one state](29-12-2026-24-electrical-examples-stop-on-an-initial-equation-that-is-not-an.md) | sim | story | L | probe | open | — |
+| [35 of 91 Standard Library examples differ from the reference results](29-12-2026-35-of-91-standard-library-examples-differ-from-the-reference-results.md) | sim | bug | L | probe | open | — |
+| [simulate with 20000 output times does not finish in 200 s on a model that takes 1.8 s without them](29-12-2026-simulate-with-20000-output-times-does-not-finish-in-200-s-on.md) | sim | bug | M | test | open | — |
 | [A fixed-step co-simulation schedule never branches, so it could be recorded once](03-08-2026-replay-a-fixed-step-cosimulation-schedule.md) | ssp | idea | M | probe | open | ssp-read-the-archive-and-run-the-master |
 | [SSP 2.0 — the master's protocol is specified and checked, and nothing reads an .ssp](03-08-2026-ssp-read-the-archive-and-run-the-master.md) | ssp | story | L | test | open | fmi-import |
 | [Composed FMUs with rollback is the workload that would justify partial-order reduction](03-08-2026-partial-order-reduction-for-composed-fmus.md) | verify | idea | L | probe | open | ssp-read-the-archive-and-run-the-master |
 | [No result is compared with the Standard Library reference results](28-12-2026-no-result-is-compared-with-the-standard-library-reference-results.md) | verify | spike | M | probe | open | — |
 
-_30 open — 24 open, 3 in-progress, 3 blocked; 66 done. Generated; edit the files, then `prodc issue reindex`._
+_32 open — 26 open, 3 in-progress, 3 blocked; 66 done. Generated; edit the files, then `prodc issue reindex`._
 <!-- END GENERATED INDEX -->

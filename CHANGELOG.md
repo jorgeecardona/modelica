@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+- `scripts/agree.py` compares the simulating Modelica Standard Library examples with the
+  published reference results: 56 of 91 agree within 0.002 of the signal's range. The docs list
+  the 35 that differ.
 - The docs show the error of the engine on HIRES, E5, Robertson and VanDerPol for each
   `tolerance` from 1e-4 to 1e-8: at most 4.4 times `absolute + tolerance * |y|`. A test asserts at
   most 20. `moon run :bench` measures the engine and E5 too.

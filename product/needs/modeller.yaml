@@ -46,6 +46,8 @@ needs:
     sources:
       - {kind: secondary, date: 2026-11-15, who: coverage notes,
          locator: "docs/ideas/coverage.md: agreement is still unmeasured"}
+    proofs:
+      - "test:tests/test_agree.py::test_a_simulated_result_agrees_with_its_reference_within_the_stated_tolerance"
 
   - id: MO-6
     text: >

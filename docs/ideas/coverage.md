@@ -32,15 +32,104 @@ text carries an `experiment` annotation, named by its path —
   refused it and why, and the report orders the refusals by how many models each one
   blocks. That work list is the real product — "arrays block N models" is a decision,
   a percentage alone is a headline.
-* The reference for agreement is OpenModelica (`omc` on `PATH`), never a second run of
-  this toolchain. When `omc` is absent the agreement number is reported as unmeasured,
-  with the command that would measure it.
+* The reference for agreement is never a second run of this toolchain. `scripts/agree.py` uses
+  the reference results the Modelica Association publishes (see the newest measurement).
+  `scripts/coverage.py` uses OpenModelica (`omc` on `PATH`) and reports the number as unmeasured
+  when `omc` is absent.
 * Not a CI gate, deliberately. The number moves as language coverage moves, and gating on
   it would make a green pipeline a matter of taste.
 * Measuring and improving are different jobs. The run changes nothing; `coverage.json`
   holds the per-model detail for whoever picks up the work list.
 
 ## The measurements, newest first
+
+### 2026-12-29, agreement with the Standard Library reference results
+
+56 of the 91 compared examples agree with the reference results. Run it with:
+
+```bash
+uv run python scripts/reach.py
+uv run python scripts/agree.py
+```
+
+The first command lists the examples that simulate (`reach.json`). The second compares each one
+and writes `agree.json`. It takes 3 minutes with 4 worker processes.
+
+| verdict | examples | meaning |
+| ------- | -------: | ------- |
+| agrees | 56 | every reference signal is within the tolerance |
+| differs | 35 | at least one signal is outside the tolerance |
+| no reference | 12 | the repository has no CSV file with this name |
+| does not simulate | 1 | `ResonanceCircuits` does not finish in 120 s over the reference time span |
+
+Table: The 104 examples that `reach.json` marks as simulating, measured on SciPy.
+
+The reference results are the CSV files of
+[modelica/MAP-LIB_ReferenceResults](https://github.com/modelica/MAP-LIB_ReferenceResults), branch
+`v4.1.0`, commit `dac6782`. Dymola wrote them with DASSL. Each example has one CSV file with the
+signals to compare, for example `Modelica/Electrical/Analog/Examples/ChuaCircuit/ChuaCircuit.csv`.
+
+The licence: that repository has no licence file, so its files are not committed here. The script
+downloads one file per example into `.cache/msl-reference/` and reads every cell as a number.
+The repository is read-only since the results moved into the
+[ModelicaStandardLibrary](https://github.com/modelica/ModelicaStandardLibrary/tree/master/ReferenceResults)
+repository (BSD 3-Clause). Those are the results of the development version, not of 4.1.0.
+
+The tolerance: a signal agrees when every sample of this toolchain's trajectory is inside a tube
+around the reference signal.
+
+- Time: the reference is read on a window of 0.002 of the time span to each side of the sample.
+  An event that happens slightly earlier or later is not an error.
+- Value: the sample may be at most 0.002 of the signal's range above the largest reference value
+  on the window, or below the smallest. A constant signal uses its magnitude as the range.
+- Samples: the solver's own steps. No value of this toolchain is interpolated.
+
+The samples are the solver's steps because `simulate(times=...)` with the 20126 reference instants
+of `Rectifier` does not finish in 200 s, where the run with no grid takes 1.8 s.
+
+The 35 examples that differ, with the signal that is farthest from the reference. The deviation
+is in units of the signal's range, so 1 is the whole range and the tolerance is 0.002.
+
+| example | signal | deviation |
+| ------- | ------ | --------: |
+| `Electrical.Analog.Examples.OpAmps.LCOscillator` | `opAmp.out.i` | 1.5e+03 |
+| `Electrical.Machines.Examples.DCMachines.DC_CompareCharacteristics` | `dcse.tauElectrical` | 371 |
+| `Electrical.Machines.Examples.DCMachines.DCPM_Temperature` | `loadInertia.w` | 17.6 |
+| `Mechanics.Translational.Examples.PreLoad` | `friction.v_rel` | 13.8 |
+| `Electrical.Machines.Examples.DCMachines.DCPM_QuasiStatic` | `dcpm2.tauElectrical` | 13.2 |
+| `Electrical.Analog.Examples.OpAmps.DifferentialAmplifier` | `rootMeanSquare.mean.x` | 13.1 |
+| `Mechanics.Translational.Examples.InitialConditions` | `sd1.v_rel` | 2.72 |
+| `Electrical.Analog.Examples.OpAmps.Integrator` | `integrator.opAmp.out.i` | 2.61 |
+| `Electrical.Analog.Examples.OpAmps.VoltageFollower` | `opAmp.out.i` | 2 |
+| `Electrical.PowerConverters.Examples.DCDC.HBridge.HBridge_TrianglePWM_RL` | `meanVoltage.y` | 1.69 |
+| `Electrical.Analog.Examples.OpAmps.Differentiator` | `der_.c.v` | 1.5 |
+| `Electrical.Analog.Examples.InvertingAmp` | `vIn.signalSource.y` | 1.5 |
+| `Electrical.Analog.Examples.OpAmps.ControlCircuit` | `firstOrder2A.c.v` | 1.41 |
+| `Electrical.Analog.Examples.OpAmps.InvertingAmplifier` | `gain.opAmp.out.i` | 1.33 |
+| `Electrical.Analog.Examples.OpAmps.NonInvertingAmplifier` | `buffer.opAmp.out.i` | 1.25 |
+| `Electrical.Analog.Examples.OpAmps.Subtracter` | `vOut.v` | 1 |
+| `Electrical.Analog.Examples.OpAmps.Comparator` | `opAmp.out.v` | 1 |
+| `Electrical.Analog.Examples.OpAmps.InvertingSchmittTrigger` | `opAmp.out.i` | 1 |
+| `Electrical.Analog.Examples.OpAmps.Multivibrator` | `opAmp.out.v` | 1 |
+| `Electrical.Analog.Examples.OpAmps.SchmittTrigger` | `opAmp.out.v` | 1 |
+| `Magnetic.FluxTubes.Examples.BasicExamples.QuadraticCoreAirgap` | `voltageSensor.v` | 1 |
+| `Magnetic.FluxTubes.Examples.BasicExamples.ToroidalCoreAirgap` | `voltageSensor.v` | 1 |
+| `Magnetic.FluxTubes.Examples.BasicExamples.ToroidalCoreQuadraticCrossSection` | `voltageSensor.v` | 1 |
+| `Electrical.Analog.Examples.SimpleTriacCircuit` | `simpleTriac.thyristor.vControl` | 1 |
+| `Electrical.Analog.Examples.OpAmps.LowPass` | `firstOrder.opAmp.out.i` | 1 |
+| `Electrical.PowerConverters.Examples.DCDC.ChopperStepDown.ChopperStepDown_R` | `chopperStepDown.vDC2` | 1 |
+| `Electrical.Analog.Examples.CompareTransformers` | `basicTransformer.i1` | 0.99 |
+| `Electrical.Analog.Examples.NandGate` | `Nand.C4.v` | 0.984 |
+| `Electrical.PowerConverters.Examples.DCDC.ChopperStepUp.ChopperStepUp_R` | `chopperStepUp.vDC1` | 0.762 |
+| `Electrical.Analog.Examples.CauerLowPassOPV` | `C1.v` | 0.756 |
+| `Electrical.Analog.Examples.CauerLowPassAnalog` | `C1.v` | 0.756 |
+| `Electrical.Analog.Examples.OpAmps.HighPass` | `derivative.opAmp.out.v` | 0.647 |
+| `Electrical.Analog.Examples.OpAmps.SignalGenerator` | `opAmp1.out.v` | 0.5 |
+| `Electrical.Analog.Examples.CharacteristicIdealDiodes` | `With_Ron_Goff.v` | 0.45 |
+| `Electrical.Machines.Examples.DCMachines.DCPM_withLosses` | `dcpm2.la.i` | 0.0566 |
+
+`CharacteristicIdealDiodes` is one cause read by hand: `Ideal.v` is 0 for the whole run here, and
+goes to -9.5 in the reference. The other causes are not read yet.
 
 ### 2026-11-15, after implicit initial equations, nested connectors and extends modifiers
 
