@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## Unreleased
 
+## 0.2.0 (2026-12-31)
+
 - New example `DualActiveBridge`: two H-bridges, a 100 kHz transformer with leakage
   inductance, phase-shift control, and copper and core losses that heat it. A docs page shows
   the waveforms and the power against the phase shift.

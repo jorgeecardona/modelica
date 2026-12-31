@@ -9,7 +9,7 @@ flatten them to a DAE, simulate, and draw them. FMI 3.0 and SSP 2.0 are started,
 The front end is Python. Simulation defaults to a precompiled Rust
 engine (`engine/`, a bytecode VM shipped in platform wheels; see `docs/vm/index.md`) and falls
 back to SciPy where no engine is installed. The repo, the import package and the PyPI
-distribution are all `modelica`. Version 0.1 (tested, API not frozen). Python 3.12+.
+distribution are all `modelica`. Version 0.2 (tested, API not frozen). Python 3.12+.
 `pip install modelica` brings NumPy and SciPy and simulates; the `sim` extra is kept empty so
 old install commands still work.
 
